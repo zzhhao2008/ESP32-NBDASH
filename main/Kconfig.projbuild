@@ -1,0 +1,94 @@
+# Copyright (c) 2026 ESP32-NBDASH contributors
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# idf.py menuconfig → "Ninebot Dash" 菜单
+
+menu "Ninebot Dash"
+
+    menu "输出节奏"
+
+        config NB_JSON_PERIOD_MS
+            int "JSON 输出周期 (ms)"
+            range 50 2000
+            default 200
+            help
+                每隔多久向控制台（及可选 UART）打印一行 JSON。
+                默认 200 ms 即 5 Hz，与车机仪表刷新节奏接近。
+
+        config NB_POLL_INTERVAL_MS
+            int "寄存器轮询间隔 (ms)"
+            range 20 500
+            default 40
+            help
+                两次读请求之间的最小间隔。协议是严格单飞（一次只能有一个请求在飞），
+                该值同时也是"失去一帧帧即失步"风险的反面：太小易触发车机侧丢包。
+                实测 40 ms 稳定。
+
+        config NB_REQ_TIMEOUT_MS
+            int "单次读请求超时 (ms)"
+            range 150 2000
+            default 450
+            help
+                超过该时间未收到回包即认为丢帧，计入该字段的失败冷却。
+
+    endmenu
+
+    menu "字段开关"
+
+        config NB_ENABLE_TIRE
+            bool "读取胎压/胎温 (0x04:0x8A)"
+            default y
+            help
+                部分车型无胎压模块，开启后该字段会一直失败并进入 300 s 冷却，
+                不影响其他字段，仅多消耗极少量带宽。
+
+        config NB_ENABLE_GEAR
+            bool "读取档位 (0x01:0x09)"
+            default y
+
+        config NB_ENABLE_NOS
+            bool "读取 NOS 氮气 (0x01:0x5E)"
+            default n
+
+    endmenu
+
+    menu "电池检测"
+
+        config NB_BAT_DIV_X100
+            int "分压比 × 100"
+            range 100 600
+            default 200
+            help
+                BAT_ADC (GPIO7) 外部分压电阻的比值。默认 2.00 即 1:1 分压。
+                必须用万用表实测电池电压与 ADC 引脚电压后填写，
+                详见 docs/01-hardware.md "必须实测的三项"。
+
+    endmenu
+
+    menu "串口输出"
+
+        config NB_OUTPUT_UART
+            bool "把 JSON 同时从 UART 输出"
+            default n
+            help
+                用于外接屏幕/上位机。默认关闭，只用 USB Serial/JTAG。
+
+        config NB_UART_BAUD
+            int "UART 波特率"
+            depends on NB_OUTPUT_UART
+            range 9600 2000000
+            default 115200
+
+    endmenu
+
+    menu "调试"
+
+        config NB_LOG_HEX
+            bool "打印收发原始字节"
+            default n
+            help
+                开启后每帧都会 hexdump，日志量极大，仅排障时使用。
+
+    endmenu
+
+endmenu

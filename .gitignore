@@ -1,0 +1,24 @@
+# ESP-IDF
+build/
+sdkconfig
+sdkconfig.old
+dependencies.lock
+managed_components/
+*.bin
+*.elf
+*.map
+
+# host 测试产物
+test/test_nb_core
+test/test_nb_core.exe
+test/nb_test
+test/*.o
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器
+.vscode/
+.idea/
+*.swp

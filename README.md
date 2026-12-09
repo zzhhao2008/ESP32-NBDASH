@@ -44,7 +44,7 @@
 
 | 资源 | 说明 |
 |---|---|
-| 主控 | ESP32-S3-WROOM-1（41 pin 模组，8 MB Flash） |
+| 主控 | ESP32-S3-WROOM-1（41 pin 模组） |
 | 供电 | USB-C（5V）→ TP4056 充电管理 → 锂电池 → AMS1117-3.3 |
 | 显示 | 8 pin FPC 屏接口（SPI，无 MISO） |
 | 交互 | 4 个按键 + 1 路 ACC 检测 + 蜂鸣器 |
@@ -54,6 +54,8 @@
 完整的引脚表、每个信号的确信度、以及需要实测确认的项，见 **[docs/01-hardware.md](docs/01-hardware.md)**。
 
 > 引脚定义集中在本仓库唯一硬件耦合点 `main/nb_board.h`，换板只需改这一个文件。
+>
+> Flash 容量未从原理图确认（模组型号的后缀数字即容量）。`sdkconfig.defaults` 里刻意**不设** Flash 大小，沿用 IDF 默认值——若把 8 MB 写进镜像头而实物是 4 MB，烧录会直接失败。实测容量后可在 `menuconfig → Serial flasher config → Flash size` 里改大（改大只会多出一条警告，不会失败）。
 
 ---
 
@@ -91,8 +93,9 @@ idf.py -p COMx flash monitor
 ### 3.4 首次启动会发生什么
 
 1. 初始化 NVS、ADC、蜂鸣器、按键；
-2. 若 NVS 中无凭证 → 打印 `未配对，长按 KEY_A（GPIO11）2 秒开始配对`；
-3. 若已有凭证 → 自动扫描并连接车机，5 秒内开始输出 JSON。
+2. 若 NVS 中无凭证 → 打印 `未找到凭证：请长按 KEY_A（GPIO11）2 秒开始配对`；
+3. 若已有凭证 → 打印 `凭证已加载` 并自动扫描连接车机，连上后 1 秒内开始输出 JSON；
+   已保存车机 MAC 时跳过扫描直接连接。
 
 ---
 
@@ -163,7 +166,7 @@ idf.py -p COMx erase-flash          # 可选，清空旧凭证
 | 操作 | 行为 |
 |---|---|
 | 长按 `KEY_A` (GPIO11) 2 s | 进入配对模式（已有凭证时先清除） |
-| 短按 `KEY_A` | 打印一行当前状态摘要 |
+| 短按 `KEY_A` | 预留（当前无动作，可用于后续翻页/切换屏幕） |
 | 长按 `KEY_B` (GPIO12) 2 s | 清除 NVS 凭证并重启 |
 
 | 蜂鸣器 | 含义 |
@@ -190,22 +193,24 @@ ESP32-NBDASH/
 │   └── 04-troubleshooting.md 排障速查
 ├── main/
 │   ├── CMakeLists.txt
-│   ├── main.c                入口
-│   ├── nb_board.h            引脚定义（唯一硬件耦合点）
-│   ├── nb_config.h           编译期参数
-│   ├── nb_crypto.c/.h        AES-128-ECB / SHA-1 / KDF / 帧加解密
-│   ├── nb_framer.c/.h        5A A5 帧重组器
-│   ├── nb_session.c/.h       会话状态机（0x5B → 0x5D → 只读）
-│   ├── nb_ble.c/.h           NimBLE 中央：扫描/连接/MTU/CCCD/收发
-│   ├── nb_poller.c/.h        字段调度与冷却
-│   ├── nb_telemetry.c/.h     字段解码与新鲜度
-│   ├── nb_store.c/.h         NVS 凭证读写
-│   ├── nb_sink.c/.h          JSON 输出
-│   └── nb_app.c/.h           应用层：按键、蜂鸣器、电池、胶水
+│   ├── Kconfig.projbuild    menuconfig 菜单定义
+│   ├── main.c               入口（NVS 初始化 + 启动应用）
+│   ├── nb_board.h           引脚定义（唯一硬件耦合点）
+│   ├── nb_config.h          编译期参数与派生常量
+│   ├── nb_crypto.c/.h       AES-128-ECB / SHA-1 / KDF / 帧加解密
+│   ├── nb_framer.c/.h       5A A5 帧重组器
+│   ├── nb_session.c/.h      会话状态机（0x5B → 0x5D → 只读）
+│   ├── nb_ble.c/.h          NimBLE 中央：扫描/连接/MTU/CCCD/收发
+│   ├── nb_poller.c/.h       字段调度与冷却
+│   ├── nb_telemetry.c/.h    字段解码与新鲜度
+│   ├── nb_store.c/.h        NVS 凭证读写
+│   ├── nb_sink.c/.h         JSON 输出
+│   └── nb_app.c/.h          应用层：按键、蜂鸣器、电池、胶水
 ├── tools/
-│   └── nb_ref.py             Python 参考实现（用于生成/比对测试向量）
+│   └── nb_ref.py            Python 参考实现（自检向量 / 抓包解码 / 生成模拟帧）
 └── test/
-    └── test_nb_core.c        host 侧单元测试（gcc 可直接编译）
+    ├── test_nb_core.c       host 侧单元测试（gcc 可直接编译）
+    └── Makefile             make run 一键跑测试
 ```
 
 **核心三文件**：`nb_crypto.c`（算法）、`nb_framer.c`（拆包）、`nb_session.c`（状态机）。其余是 BLE 胶水与外设。
@@ -243,19 +248,22 @@ ESP32-NBDASH/
 
 ## 9. 配置项
 
-编译期参数集中在 `main/nb_config.h`，运行期可通过 `idf.py menuconfig` → `NBDASH Configuration` 调整。
+编译期参数集中在 `main/nb_config.h`（带 `#ifndef` 兜底，脱离 IDF 也能用），运行期通过 `idf.py menuconfig` → **Ninebot Dash** 菜单调整，对应 `main/Kconfig.projbuild`。
 
 | 项 | 默认 | 说明 |
 |---|---|---|
-| `NB_UART_BAUD` | 115200 | 数据输出波特率（UART1，可选） |
-| `NB_OUTPUT_CONSOLE` | 1 | JSON 是否输出到 USB 控制台 |
-| `NB_JSON_PERIOD_MS` | 200 | JSON 输出周期 |
-| `NB_POLL_INTERVAL_MS` | 40 | 轮询最小间隔 |
-| `NB_REQ_TIMEOUT_MS` | 450 | 单请求超时 |
-| `NB_ENABLE_TIRE` | 1 | 是否读取原厂胎压（无此配置的车型建议关） |
-| `NB_ENABLE_GEAR` | 1 | 是否轮询档位 |
-| `NB_ENABLE_NOS` | 0 | 是否轮询氮气 |
-| `NB_BAT_DIV_RATIO` | 2.0 | 电池 ADC 分压比（**须按实物阻值修改**） |
+| `CONFIG_NB_JSON_PERIOD_MS` | 200 | JSON 输出周期 |
+| `CONFIG_NB_POLL_INTERVAL_MS` | 40 | 轮询最小间隔 |
+| `CONFIG_NB_REQ_TIMEOUT_MS` | 450 | 单请求超时 |
+| `CONFIG_NB_ENABLE_TIRE` | y | 是否读取原厂胎压（无此配置的车型建议关） |
+| `CONFIG_NB_ENABLE_GEAR` | y | 是否轮询档位 |
+| `CONFIG_NB_ENABLE_NOS` | n | 是否轮询氮气 |
+| `CONFIG_NB_BAT_DIV_X100` | 200 | 电池 ADC 分压比 ×100（**须按实物阻值修改**） |
+| `CONFIG_NB_OUTPUT_UART` | n | JSON 是否同时从 UART1（GPIO1/2）输出 |
+| `CONFIG_NB_UART_BAUD` | 115200 | UART 输出波特率 |
+| `CONFIG_NB_LOG_HEX` | n | 打印收发原始字节（排障用） |
+
+> 注意：`sdkconfig.defaults` 只在**首次** `idf.py set-target` 时被采用。若已有 `sdkconfig`，请删掉后重新 set-target，或直接用 `menuconfig` 修改。
 
 ---
 
@@ -267,9 +275,29 @@ ESP32-NBDASH/
 2. **电池分压电阻阻值未知** —— 原理图有 R9/R11 分压但未标注数值，`NB_BAT_DIV_RATIO` 默认为 2.0，需按实物测量校准。
 3. **按键有效电平为推断** —— 依原理图上拉至 VCC 推断为低有效；若实测相反，改 `NB_KEY_ACTIVE_LEVEL`。
 4. **蜂鸣器驱动方式为推断** —— 按「GPIO + 三极管 + 有源蜂鸣器」实现 LEDC 方波驱动，若为无源蜂鸣器同样可用（频率可调）。
-5. **本仓库代码未在真实 ESP-IDF 环境编译过** —— 编写环境无 ESP-IDF 工具链。请按 `docs/03-build.md` 构建；如遇编译错误，多为 IDF 版本差异，文档中列出了常见修正。
+5. **本仓库代码尚未在真实 ESP-IDF 环境编译过** —— 编写环境没有 ESP-IDF 工具链，也没有 C 编译器。
+   已做的验证是：
+   - 协议算法用 Python 参考实现 `tools/nb_ref.py` 跑通了 SHA-1 / AES-128 标准向量；
+   - C 侧的算法正确性由 `test/test_nb_core.c` 的向量用例保证（含 FIPS-197 向量）；
+   - 帧格式的收发闭环用 `nb_ref.py mock` → `nb_ref.py decode` 验证过；
+   - 全工程做过头文件/实现一致性检查（声明与定义一一对应）。
+   首次 `idf.py build` 仍可能出现 IDF 版本差异导致的编译错误，`docs/03-build.md` 第 6 节列出了常见修正。
 
-协议层（`nb_crypto` / `nb_framer` / `nb_session`）是纯 C、无 IDF 依赖，可以用 `test/test_nb_core.c` + 任意 gcc 单独编译验证，见 `docs/03-build.md` 第 5 节。
+协议层（`nb_crypto` / `nb_framer` / `nb_session`）是纯 C、不依赖 IDF，可以用任意 gcc/clang 单独编译验证：
+
+```bash
+cd test && make run
+```
+
+参考工具（只需 Python 3.8+，无第三方依赖）：
+
+```bash
+python tools/nb_ref.py vectors                 # 算法自检
+python tools/nb_ref.py regs                    # 寄存器表
+python tools/nb_ref.py mock --name N2GZ1234ABCD5678        # 生成车机侧应答帧
+python tools/nb_ref.py decode --name <广播名> --frame <HEX>  # 解码明文帧
+python tools/nb_ref.py decode --key <64位HEX> --ap <32位HEX> --frame <HEX>  # 解码加密帧
+```
 
 ---
 

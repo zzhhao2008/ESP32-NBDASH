@@ -1,0 +1,126 @@
+# ESP32-NBDASH — Copyright Notice & GPL-3.0 Section 7 Additional Terms
+
+Copyright (c) 2026 ESP32-NBDASH contributors
+
+This firmware is a **port** of the protocol stack from **NinebotDash** to Espressif
+ESP32-S3 / ESP-IDF, therefore it is a derivative work and inherits the upstream
+license and its GPL-3.0 Section 7 additional terms.
+
+This program is free software licensed under the
+**GNU General Public License v3.0 (GPL-3.0-only)**; see the [LICENSE](LICENSE)
+file for the complete verbatim license text.
+
+---
+
+## 1. Upstream work
+
+| | |
+|---|---|
+| Project | **NinebotDash** |
+| Author | Fancy (`zyfzsi`) |
+| Repository | https://github.com/zyfzsi/NinebotDash |
+| License | GPL-3.0-only with GPL-3.0 §7 additional terms |
+| Upstream copyright | Copyright (c) 2026 Fancy (zyfzsi) |
+
+The following modules in `main/` are direct ports / re-implementations of
+upstream Swift and Kotlin source and carry the upstream copyright:
+
+| This project | Derived from (upstream) |
+|---|---|
+| `nb_crypto.c` / `nb_crypto.h` | `Sources/NinebotDashCore/BLE/NinebotV2Crypto.swift` |
+| `nb_framer.c` / `nb_framer.h` | `NinebotFrameAccumulator` in `NinebotBLEProtocol.swift` |
+| `nb_session.c` / `nb_session.h` | `NinebotV2ReadOnlySession` + `NinebotBLETelemetryClient` |
+| `nb_telemetry.c` / `nb_telemetry.h` | `NinebotBLEProfile.swift` + `TelemetryModels.swift` |
+| `nb_poller.c` / `nb_poller.h` | `NinebotBLETelemetryClient.selectNextField` |
+| `nb_ble.c` / `nb_ble.h` | `NinebotBLETransport.swift` + `AndroidBleTransport.kt` |
+
+## 2. Preservation of legal notices (GPL-3.0 §7(b))
+
+Any verbatim copy, fork, adaptation or redistribution of this firmware must
+preserve:
+
+- the existing copyright notices and `SPDX-License-Identifier: GPL-3.0-only`
+  headers in every source file;
+- the verbatim [LICENSE](LICENSE) file and this `NOTICE` file;
+- attribution to **Fancy (`zyfzsi`)** and to
+  `https://github.com/zyfzsi/NinebotDash` as the upstream project.
+
+## 3. Clear distinction of modified versions (GPL-3.0 §7(c))
+
+You must not misrepresent the origin of this software, nor present a modified
+version or derivative build as an official NinebotDash release or as endorsed by
+the upstream author. Any distributed modified version must:
+
+1. use a project/firmware name clearly distinct from `NinebotDash`;
+2. replace any upstream icons or branding artwork with its own;
+3. state prominently, in modified source files and release notes, that the work
+   has been modified, together with the modification date (GPL-3.0 §5(a)).
+
+## 4. No publicity use of author names (GPL-3.0 §7(d))
+
+The names `Fancy` / `zyfzsi` and the names of any contributors may not be used to
+promote, endorse or advertise derivative products or services without prior
+written permission.
+
+## 5. No trademark grant (GPL-3.0 §7(e))
+
+Nothing in the GPL-3.0 grants trademark, trade name or service mark rights to the
+names `NinebotDash`, `FluxCluster`, or to any upstream visual identity, beyond
+what is strictly required for factual attribution.
+
+## 6. Third-party trademarks & non-affiliation
+
+`Ninebot`, `Segway`, `九号`, `ZEEHO`, `极核`, `Espressif`, `ESP32` and all other
+vehicle, controller, or silicon names referenced here are trademarks or
+registered trademarks of their respective owners and are used solely to describe
+interoperability. **ESP32-NBDASH is an independent third-party open-source
+project and is not affiliated with, sponsored by, authorized by, or endorsed by
+any vehicle manufacturer, nor by Espressif Systems.**
+
+## 7. Intended use & safety warning
+
+This firmware **only reads** broadcast telemetry registers over BLE. It does not
+write vehicle state, does not unlock, does not modify controller or BMS
+parameters, and does not bypass any safety function.
+
+> **Do not operate the display while riding.** Reading telemetry is inherently
+> best-effort: frames can be dropped, values can be stale, and a lost frame
+> desynchronises the session. Never use this device as a substitute for the
+> vehicle's own instrument cluster, and never rely on it for braking, range
+> estimation or safety-critical decisions.
+
+Pairing (`0x5C`) **overwrites the key slot** currently used by the phone app; the
+phone will have to pair again afterwards. Only pair on a vehicle you own.
+
+---
+
+## 中文说明
+
+本项目是 **NinebotDash** 协议栈向 ESP32-S3 / ESP-IDF 的移植，属于衍生作品，
+因此完整继承上游许可（**GPL-3.0-only**）及其 GPL-3.0 第 7 条附加条款。
+
+1. **保留声明（§7(b)）**：任何复制、Fork、改编或再分发均须保留源文件内的版权
+   声明与 `SPDX-License-Identifier` 头、[LICENSE](LICENSE) 与本 `NOTICE`，
+   并保留对原作者 **Fancy（`zyfzsi`）** 及原仓库
+   `https://github.com/zyfzsi/NinebotDash` 的署名。
+2. **修改版须显著区分（§7(c)）**：不得歪曲来源，不得将修改版冒充为 NinebotDash
+   官方发布或声称获得原作者背书。分发修改版须使用可区分的项目名称、替换图标与
+   视觉标识，并在源文件与发布说明中标注"已修改"及修改日期（§5(a)）。
+3. **不得借用作者名义宣传（§7(d)）**。
+4. **不授予商标权（§7(e)）**。
+5. **第三方商标与非官方声明**：文中提及的 `Ninebot`、`Segway`、`九号`、
+   `ZEEHO`、`极核`、`Espressif`、`ESP32` 等名称均为各自权利人的商标，仅用于
+   描述互操作性。本项目为独立第三方开源项目，与任何车企或乐鑫（Espressif）
+   无隶属、授权或合作关系。
+
+### 使用与安全提示
+
+本固件**只读取**车机通过 BLE 广播的遥测寄存器，不写入车况、不解锁、不修改控制器
+或 BMS 参数、不绕过任何安全功能。
+
+> **骑行时请勿操作本显示设备。** 遥测读取本质上是尽力而为的：可能丢帧、数据可能
+> 过期、丢一帧即会话失步。严禁以本设备替代车辆自带仪表，严禁将其用于制动、
+> 续航判断或任何安全相关决策。
+
+配对（`0x5C`）会**覆盖车机当前的密钥槽**，手机 App 之后需要重新配对。
+请仅对您本人拥有的车辆执行配对。

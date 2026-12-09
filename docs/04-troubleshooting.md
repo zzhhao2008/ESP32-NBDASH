@@ -64,18 +64,21 @@
 | 现象 | 检查 |
 |---|---|
 | 串口无输出 | 确认 `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`；换数据线 |
-| 电池电压不准 | 实测分压比，改 `NB_BAT_DIV_RATIO` |
+| 电池电压不准 | 实测分压比，改 `CONFIG_NB_BAT_DIV_X100`（menuconfig）或 `nb_config.h` |
 | 按键无反应 | 打印按键位图，确认极性；改 `NB_KEY_ACTIVE_LEVEL` |
-| 蜂鸣器不响 | 确认 `NB_BEEP_GPIO`；改 `NB_BEEP_ACTIVE_LEVEL` |
+| 蜂鸣器不响 | 确认 `NB_PIN_BEEP`（GPIO9）；改 `NB_BEEP_ACTIVE_LEVEL` |
 | 上电反复重启 | 供电不足（TP4056 限流 + BLE 峰值），换电池或加电容 |
 
 ---
 
-## 6. 开 DEBUG 日志
+## 6. 开详细日志
 
-`idf.py menuconfig` → `NBDASH Configuration` → `Log level` → `DEBUG`。
+两个开关配合使用：
 
-DEBUG 下会输出每帧十六进制：
+1. `idf.py menuconfig` → **Component config → Log output → Default log verbosity** → `Debug`
+2. `idf.py menuconfig` → **Ninebot Dash → 调试 → 打印收发原始字节**（`CONFIG_NB_LOG_HEX`）
+
+只开第 2 项时（推荐），INFO 级别下就会打印每帧十六进制：
 
 ```
 D NB_SESS: RX 0F 5A A5 02 01 3E 04 26 8C 01 ...
@@ -85,7 +88,7 @@ D NB_SESS: TX 5A A5 01 3E 01 01 26 02 ...
 配合 `tools/nb_ref.py decode` 可以离线解密单帧，确认算法是否正确：
 
 ```bash
-python tools/nb_ref.py decode 5AA5013E01012602... --key 0011... --ap 2233...
+python tools/nb_ref.py decode --key 0011... --ap 2233... --frame 5AA5013E01012602...
 ```
 
 ---
