@@ -19,23 +19,53 @@ local NB_KEY_KEY  = "nb_key"   -- 32 字节配对密钥(原始字节串)
 local NB_MAC_KEY  = "nb_mac"   -- 车机 BLE MAC(可选, 免扫描直连)
 
 ------------------------------------------------------------
--- LVGL 仪表盘 (320x240, LVGL 7.4)
+-- 四按键: GPIO11/12/38/47, 低电平有效
+--   A(11)=上移    B(12)=下移
+--   X(38)=重扫/返回    O(47)=确认/关闭
+------------------------------------------------------------
+local KEY_A, KEY_B, KEY_X, KEY_O = 11, 12, 38, 47
+
+------------------------------------------------------------
+-- LVGL 320x240, LVGL 7.4
 -- 字体仅用当前固件已启用的: opposans_m_12/16/22(含中文) + montserrat_14
 ------------------------------------------------------------
 local C = {
-    bg     = 0x10141a,   -- 背景深灰蓝
-    track  = 0x1c242c,   -- 轨道/面板
-    text   = 0xe9eef3,   -- 主文字
-    dim    = 0x76828f,   -- 次要文字
-    accent = 0x00c896,   -- 主题绿
-    orange = 0xff9f43,   -- 驱动功率
-    green  = 0x36c26e,   -- 回收/电量充足
-    amber  = 0xf5a623,   -- 警示/锁车
-    red    = 0xe0555a,   -- 低电量
+    bg     = 0x10141a,
+    track  = 0x1c242c,
+    text   = 0xe9eef3,
+    dim    = 0x76828f,
+    accent = 0x00c896,
+    orange = 0xff9f43,
+    green  = 0x36c26e,
+    amber  = 0xf5a623,
+    red    = 0xe0555a,
 }
 
-local ui = nil   -- 仪表盘元素表, buildUI() 后可用
+local F = {
+    z12  = lvgl.font_get("opposans_m_12"),
+    z16  = lvgl.font_get("opposans_m_16"),
+    z22  = lvgl.font_get("opposans_m_22"),
+    e14  = lvgl.font_get("montserrat_14"),
+}
 
+local ui = nil       -- 仪表盘元素
+local scanUI = nil   -- 扫描界面元素
+local errUI = nil    -- 错误详情页元素
+local scanSetSta     -- 扫描状态行文本(在 buildScanScreen 内赋值)
+
+local screen = "scan"        -- "scan" | "dash" | "error"
+local prevScreen = "scan"    -- 错误页关闭后回到的界面
+local scanResults = {}       -- { {name=, mac=, rssi=}, ... }
+local scanCursor = 0         -- 选中的行号(1起)
+local SCAN_ROWS = 5          -- 一屏最多显示的行数
+
+-- 事件历史环(离线调试): { {t=, txt=}, ... } 最新在前
+local hist = {}
+local HIST_MAX = 8
+
+------------------------------------------------------------
+-- 通用辅助
+------------------------------------------------------------
 local function mkLabel(txt, font, color)
     local o = lvgl.label_create(lvgl.scr_act(), nil)
     lvgl.label_set_text(o, txt)
@@ -46,37 +76,66 @@ local function mkLabel(txt, font, color)
     return o
 end
 
+local function clamp(v, lo, hi)
+    if v < lo then return lo elseif v > hi then return hi else return v end
+end
+
+local function setVisible(t, visible)
+    for _, o in pairs(t) do
+        lvgl.obj_set_hidden(o, not visible)
+    end
+end
+
+local function setSta(txt)
+    if ui then lvgl.label_set_text(ui.sta, txt) end
+end
+
+local function bootSec()
+    return string.format("%.1f", mcu.ticks() / 1000)
+end
+
+-- 记录事件历史(错误页可见)
+local function record(txt)
+    table.insert(hist, 1, string.format("T+%s  %s", bootSec(), txt))
+    if #hist > HIST_MAX then table.remove(hist) end
+end
+
+local STATE_NAMES = {
+    [0] = "IDLE", [1] = "0x5B预通信", [2] = "0x5D认证中", [3] = "READY",
+    [4] = "配对等待车机就绪", [5] = "配对等待P键", [6] = "配对验证新密钥",
+}
+local function stateName()
+    return STATE_NAMES[nbdash.state()] or tostring(nbdash.state())
+end
+
+------------------------------------------------------------
+-- 仪表盘（screen = "dash"）
+------------------------------------------------------------
 local function buildUI()
-    -- 全屏深色背景
     lvgl.obj_set_style_local_bg_color(lvgl.scr_act(), lvgl.OBJ_PART_MAIN,
         lvgl.STATE_DEFAULT, lvgl.color_hex(C.bg))
 
-    local f12 = lvgl.font_get("opposans_m_12")
-    local f16 = lvgl.font_get("opposans_m_16")
-    local f22 = lvgl.font_get("opposans_m_22")
-    local fE14 = lvgl.font_get("montserrat_14")
     local t = {}
+    t.elems = {}
+    local function reg(o) t.elems[#t.elems + 1] = o; return o end
 
-    -- 顶部状态栏 ----------------------------------------------
-    t.sta = mkLabel("启动中", f12, C.dim)
+    t.sta = reg(mkLabel("启动中", F.z12, C.dim))
     lvgl.obj_align(t.sta, nil, lvgl.ALIGN_IN_TOP_LEFT, 8, 5)
 
-    t.lock = mkLabel("", f16, C.amber)          -- 锁车指示
+    t.lock = reg(mkLabel("", F.z16, C.amber))
     lvgl.obj_align(t.lock, nil, lvgl.ALIGN_IN_TOP_MID, 0, 3)
 
-    t.batt = mkLabel("电量 --", f16, C.dim)      -- 电量
+    t.batt = reg(mkLabel("电量 --", F.z16, C.dim))
     lvgl.obj_align(t.batt, nil, lvgl.ALIGN_IN_TOP_RIGHT, -8, 3)
 
-    -- 车速弧形仪表 --------------------------------------------
-    t.arc = lvgl.arc_create(lvgl.scr_act(), nil)
+    t.arc = reg(lvgl.arc_create(lvgl.scr_act(), nil))
     lvgl.obj_set_size(t.arc, 150, 150)
     lvgl.obj_set_pos(t.arc, 85, 28)
-    lvgl.arc_set_bg_angles(t.arc, 135, 45)      -- 底部开口的经典表盘
-    lvgl.arc_set_range(t.arc, 0, 100)           -- 0~100 km/h
+    lvgl.arc_set_bg_angles(t.arc, 135, 45)
+    lvgl.arc_set_range(t.arc, 0, 100)
     lvgl.arc_set_value(t.arc, 0)
-    -- 背景轨道
     lvgl.obj_set_style_local_bg_opa(t.arc, lvgl.ARC_PART_BG,
-        lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)    -- 关掉弧后面的矩形底
+        lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
     lvgl.obj_set_style_local_border_width(t.arc, lvgl.ARC_PART_BG,
         lvgl.STATE_DEFAULT, 0)
     lvgl.obj_set_style_local_line_width(t.arc, lvgl.ARC_PART_BG,
@@ -85,7 +144,6 @@ local function buildUI()
         lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
     lvgl.obj_set_style_local_line_rounded(t.arc, lvgl.ARC_PART_BG,
         lvgl.STATE_DEFAULT, true)
-    -- 数值弧
     lvgl.obj_set_style_local_line_width(t.arc, lvgl.ARC_PART_INDIC,
         lvgl.STATE_DEFAULT, 12)
     lvgl.obj_set_style_local_line_color(t.arc, lvgl.ARC_PART_INDIC,
@@ -93,16 +151,14 @@ local function buildUI()
     lvgl.obj_set_style_local_line_rounded(t.arc, lvgl.ARC_PART_INDIC,
         lvgl.STATE_DEFAULT, true)
 
-    -- 弧心: 车速数值 + 单位
-    t.speed = mkLabel("--", f22, C.text)
+    t.speed = reg(mkLabel("--", F.z22, C.text))
     lvgl.obj_align(t.speed, t.arc, lvgl.ALIGN_CENTER, 0, -12)
-    t.unit = mkLabel("km/h", fE14, C.dim)
+    t.unit = reg(mkLabel("km/h", F.e14, C.dim))
     lvgl.obj_align(t.unit, t.arc, lvgl.ALIGN_CENTER, 0, 16)
 
-    -- 功率条 (0~3000W, 回收时变绿) ----------------------------
-    t.pbar = lvgl.bar_create(lvgl.scr_act(), nil)
+    t.pbar = reg(lvgl.bar_create(lvgl.scr_act(), nil))
     lvgl.obj_set_size(t.pbar, 220, 10)
-    lvgl.obj_set_pos(t.pbar, 50, 162)
+    lvgl.obj_set_pos(t.pbar, 50, 192)
     lvgl.bar_set_range(t.pbar, 0, 3000)
     lvgl.bar_set_value(t.pbar, 0, lvgl.ANIM_OFF)
     lvgl.obj_set_style_local_bg_color(t.pbar, lvgl.BAR_PART_BG,
@@ -124,30 +180,19 @@ local function buildUI()
     lvgl.obj_set_style_local_radius(t.pbar, lvgl.BAR_PART_INDIC,
         lvgl.STATE_DEFAULT, 5)
 
-    t.power = mkLabel("功率 --", f16, C.text)
-    lvgl.obj_align(t.power, nil, lvgl.ALIGN_IN_TOP_MID, 0, 172)
+    t.power = reg(mkLabel("功率 --", F.z16, C.text))
+    lvgl.obj_align(t.power, nil, lvgl.ALIGN_IN_TOP_MID, 0, 204)
 
-    -- 底部信息行 ----------------------------------------------
-    t.info = mkLabel("等待车辆数据", f12, C.dim)
+    t.info = reg(mkLabel("等待车辆数据", F.z12, C.dim))
     lvgl.obj_align(t.info, nil, lvgl.ALIGN_IN_BOTTOM_MID, 0, -6)
+
+    t.hint = reg(mkLabel("X:返回扫描", F.z12, C.dim))
+    lvgl.obj_align(t.hint, nil, lvgl.ALIGN_IN_BOTTOM_LEFT, 4, -4)
 
     return t
 end
 
--- 状态栏文本快捷设置
-local function setSta(txt)
-    if ui then lvgl.label_set_text(ui.sta, txt) end
-end
-
-------------------------------------------------------------
--- 遥测数据刷新到仪表盘
-------------------------------------------------------------
-local function clamp(v, lo, hi)
-    if v < lo then return lo elseif v > hi then return hi else return v end
-end
-
 local function updateDash(info)
-    -- 车速: 弧 + 数字
     if info.speed then
         lvgl.arc_set_value(ui.arc, clamp(math.floor(info.speed + 0.5), 0, 100))
         lvgl.label_set_text(ui.speed, string.format("%d", math.floor(info.speed + 0.5)))
@@ -156,7 +201,6 @@ local function updateDash(info)
         lvgl.label_set_text(ui.speed, "--")
     end
 
-    -- 功率: 正=驱动(橙) 负=回收(绿)
     if info.power then
         local w = math.floor(info.power + 0.5)
         lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 3000), lvgl.ANIM_ON)
@@ -178,7 +222,6 @@ local function updateDash(info)
         lvgl.label_set_text(ui.power, "功率 --")
     end
 
-    -- 电量: 右上角, 分级变色
     if info.battery then
         lvgl.label_set_text(ui.batt, string.format("电量 %d%%", info.battery))
         local c = C.green
@@ -190,12 +233,10 @@ local function updateDash(info)
         lvgl.label_set_text(ui.batt, "电量 --")
     end
 
-    -- 锁车指示
     if info.locked ~= nil then
         lvgl.label_set_text(ui.lock, info.locked and "已锁车" or "")
     end
 
-    -- 底部信息行: 电压/续航/里程/胎压
     local s = {}
     if info.voltage then s[#s + 1] = string.format("电压%.1fV", info.voltage) end
     if info.range then s[#s + 1] = string.format("续航%.1fkm", info.range) end
@@ -209,46 +250,306 @@ local function updateDash(info)
 end
 
 ------------------------------------------------------------
--- nbdash 事件注册 + 双模式启动
+-- 扫描界面（screen = "scan"）: A/B 移动光标, O 确认, X 重扫
+------------------------------------------------------------
+local SCAN_ROW_Y = { 42, 72, 102, 132, 162 }
+
+local function renderScan()
+    if not scanUI then return end
+    local start = math.max(1, math.min(scanCursor - 2, #scanResults - SCAN_ROWS + 2))
+    for i = 1, SCAN_ROWS do
+        local row = start + i - 1
+        local d = scanResults[row]
+        if d then
+            local mark = (row == scanCursor) and "> " or "  "
+            lvgl.label_set_text(scanUI.rows[i],
+                mark .. d.name .. "  " .. d.rssi .. "dBm")
+            lvgl.obj_set_style_local_text_color(scanUI.rows[i], lvgl.LABEL_PART_MAIN,
+                lvgl.STATE_DEFAULT,
+                lvgl.color_hex(row == scanCursor and C.accent or C.dim))
+        else
+            lvgl.label_set_text(scanUI.rows[i], "")
+        end
+    end
+end
+
+local function addDevice(name, rssi, mac)
+    if name == nil or name == "" then return end
+    for _, d in ipairs(scanResults) do
+        if d.name == name then return end   -- 按广播名去重
+    end
+    scanResults[#scanResults + 1] = { name = name, mac = mac, rssi = rssi }
+    if scanCursor == 0 then scanCursor = 1 end
+    renderScan()
+end
+
+local function showScanUI()
+    screen = "scan"
+    setVisible(ui.elems, false)
+    setVisible(errUI.elems, false)
+    setVisible(scanUI.elems, true)
+    renderScan()
+end
+
+local function showDash()
+    screen = "dash"
+    setVisible(scanUI.elems, false)
+    setVisible(errUI.elems, false)
+    setVisible(ui.elems, true)
+end
+
+local function selectDevice()
+    local d = scanResults[scanCursor]
+    if not d then return end
+    scanSetSta("连接 " .. d.name .. " …")
+    record("选择设备 " .. d.name)
+    -- 步骤3: 用户选定, 定点连接(停止扫描, 只连这辆车)
+    nbdash.connect(d.name, d.mac)
+end
+
+local function buildScanScreen()
+    local t = {}
+    t.elems = {}
+    t.rows = {}
+
+    lvgl.obj_set_style_local_bg_color(lvgl.scr_act(), lvgl.OBJ_PART_MAIN,
+        lvgl.STATE_DEFAULT, lvgl.color_hex(C.bg))
+
+    t.title = mkLabel("选择要配对的车辆", F.z16, C.text)
+    lvgl.obj_align(t.title, nil, lvgl.ALIGN_IN_TOP_MID, 0, 8)
+    t.elems[#t.elems + 1] = t.title
+
+    for i = 1, SCAN_ROWS do
+        local y = SCAN_ROW_Y[i] or (42 + (i - 1) * 30)
+        local r = mkLabel("", F.z16, C.dim)
+        lvgl.obj_align(r, nil, lvgl.ALIGN_IN_TOP_LEFT, 14, y)
+        t.rows[i] = r
+        t.elems[#t.elems + 1] = r
+    end
+
+    t.sta = mkLabel("正在扫描附近车机…", F.z12, C.dim)
+    lvgl.obj_align(t.sta, nil, lvgl.ALIGN_IN_BOTTOM_MID, 0, -26)
+    t.elems[#t.elems + 1] = t.sta
+
+    t.hint = mkLabel("A上 B下 O确认 X重扫", F.z12, C.dim)
+    lvgl.obj_align(t.hint, nil, lvgl.ALIGN_IN_BOTTOM_MID, 0, -6)
+    t.elems[#t.elems + 1] = t.hint
+
+    function scanSetSta(txt)
+        lvgl.label_set_text(t.sta, txt)
+    end
+
+    return t
+end
+
+local function startScan()
+    scanResults = {}
+    scanCursor = 0
+    renderScan()
+    scanSetSta("正在扫描附近车机…")
+    record("发起扫描")
+    local ok = nbdash.scan(15000)
+    if not ok then
+        scanSetSta("扫描启动失败, 按 X 重试")
+    end
+end
+
+------------------------------------------------------------
+-- 错误详情页（screen = "error"）: 离线调试用
+------------------------------------------------------------
+local function buildErrorUI()
+    local t = {}
+    t.elems = {}
+
+    lvgl.obj_set_style_local_bg_color(lvgl.scr_act(), lvgl.OBJ_PART_MAIN,
+        lvgl.STATE_DEFAULT, lvgl.color_hex(C.bg))
+
+    t.title = mkLabel("错误详情", F.z16, C.red)
+    lvgl.obj_align(t.title, nil, lvgl.ALIGN_IN_TOP_MID, 0, 6)
+    t.elems[#t.elems + 1] = t.title
+
+    t.main = mkLabel("", F.z16, C.amber)
+    lvgl.obj_align(t.main, nil, lvgl.ALIGN_IN_TOP_LEFT, 8, 30)
+    t.elems[#t.elems + 1] = t.main
+
+    t.ctx = mkLabel("", F.z12, C.text)
+    lvgl.obj_align(t.ctx, nil, lvgl.ALIGN_IN_TOP_LEFT, 8, 76)
+    t.elems[#t.elems + 1] = t.ctx
+
+    t.hist = mkLabel("", F.z12, C.dim)
+    lvgl.obj_align(t.hist, nil, lvgl.ALIGN_IN_TOP_LEFT, 8, 132)
+    t.elems[#t.elems + 1] = t.hist
+
+    t.hint = mkLabel("按 O 返回", F.z12, C.accent)
+    lvgl.obj_align(t.hint, nil, lvgl.ALIGN_IN_BOTTOM_MID, 0, -4)
+    t.elems[#t.elems + 1] = t.hint
+
+    return t
+end
+
+local lastErrorKind = nil
+
+local function showError(kind, reason)
+    lastErrorKind = kind
+    record(kind .. ": " .. tostring(reason))
+    prevScreen = (screen == "error") and prevScreen or screen
+
+    if errUI then
+        lvgl.label_set_text(errUI.main,
+            kind .. "\n" .. tostring(reason))
+
+        -- 上下文快照
+        local cred = {}
+        pcall(function()
+            local c = nbdash.cred()
+            cred.name = c and c.name or ""
+        end)
+        local peer = nbdash.peer()
+        local ctx = string.format(
+            "状态:%s  连接:%s  MTU:%d\n目标:%s\n对端:%s\n凭证:%s 密钥:%s",
+            stateName(),
+            nbdash.connected() and "是" or "否",
+            nbdash.mtu(),
+            nbdash.target() or "-",
+            peer and peer:toHex() or "-",
+            (cred.name and cred.name ~= "") and cred.name or "-",
+            fskv.get(NB_KEY_KEY) and "已保存" or "无")
+        lvgl.label_set_text(errUI.ctx, ctx)
+
+        -- 事件历史
+        local h = {}
+        for i, e in ipairs(hist) do
+            h[#h + 1] = e
+            if i >= 6 then break end
+        end
+        lvgl.label_set_text(errUI.hist, table.concat(h, "\n"))
+
+        screen = "error"
+        setVisible(scanUI.elems, false)
+        setVisible(ui.elems, false)
+        setVisible(errUI.elems, true)
+    end
+end
+
+local function dismissError()
+    if screen ~= "error" then return end
+    screen = prevScreen
+    setVisible(errUI.elems, false)
+    if screen == "scan" then
+        -- 配对失败后回到扫描列表, 保留上次扫描结果供再次选择
+        setVisible(scanUI.elems, true)
+        renderScan()
+    elseif screen == "dash" then
+        setVisible(ui.elems, true)
+    end
+end
+
+------------------------------------------------------------
+-- 按键处理
+------------------------------------------------------------
+local lastKeyMs = 0
+
+local function dispatchKey(k)
+    if screen == "error" then
+        dismissError()
+        return
+    end
+    if screen == "scan" then
+        if k == "A" then
+            if #scanResults > 0 then
+                scanCursor = clamp(scanCursor - 1, 1, #scanResults)
+                renderScan()
+            end
+        elseif k == "B" then
+            if #scanResults > 0 then
+                scanCursor = clamp(scanCursor + 1, 1, #scanResults)
+                renderScan()
+            end
+        elseif k == "O" then
+            selectDevice()
+        elseif k == "X" then
+            startScan()
+        end
+        return
+    end
+    if screen == "dash" then
+        if k == "X" then
+            -- 返回扫描列表(停止当前连接)
+            nbdash.stop()
+            showScanUI()
+            startScan()
+        end
+    end
+end
+
+local function setupKeys()
+    local pins = { A = KEY_A, B = KEY_B, X = KEY_X, O = KEY_O }
+    for k, pin in pairs(pins) do
+        gpio.setup(pin, function()
+            local t = mcu.ticks()
+            if t - lastKeyMs < 200 then return end   -- 软件去抖
+            lastKeyMs = t
+            dispatchKey(k)
+        end, gpio.PULLUP, gpio.FALLING)
+        gpio.debounce(pin, 50)
+    end
+end
+
+------------------------------------------------------------
+-- nbdash 事件注册
 ------------------------------------------------------------
 sys.taskInit(function()
-    local fskv_ok, err = pcall(function()
-        fskv.init()
-    end)
+    pcall(function() fskv.init() end)
 
     ui = buildUI()
+    scanUI = buildScanScreen()
+    errUI = buildErrorUI()
+    setupKeys()
 
-    -- 自动发现模式发现候选车机(定点模式不触发)
-    nbdash.on("found", function(name)
-        log.info("nbdash", "发现车机", name)
-        setSta("发现设备:" .. name)
+    -- 步骤1: 扫描结果经事件上报(含名称/RSSI/MAC), 不自动配对
+    nbdash.on("scan", function(name, rssi, mac)
+        addDevice(name, rssi, mac)
+    end)
+    nbdash.on("scan_done", function()
+        record("扫描结束")
+        if screen == "scan" then
+            scanSetSta(#scanResults > 0
+                and "扫描结束, A/B选择 O确认" or "未发现车机, 按X重试")
+        end
     end)
 
-    -- 链路就绪(每次重连都会触发; pair() 内部有防重入, 重复调用是空操作)
+    nbdash.on("found", function(name)
+        record("自动发现 " .. tostring(name))
+    end)
+
+    -- 链路就绪(每次重连都会触发; pair() 内部有防重入)
     nbdash.on("connected", function(mtu)
-        log.info("nbdash", "已连接 MTU=" .. mtu)
-        -- 仅本地无密钥时才发起配对; 已配对设备走日常认证流程
+        record("已连接 MTU=" .. mtu)
+        showDash()                              -- 步骤3: 进入配对/读数界面
         if not fskv.get(NB_KEY_KEY) then
             setSta("发起配对")
-            nbdash.pair()
+            nbdash.pair()                       -- 步骤3: 开始配对流程
         else
             setSta("认证中")
         end
     end)
 
-    -- 链路断开(组件带退避自动重连: 2s→3s→…→12s)
     nbdash.on("disconnected", function(reason)
-        log.warn("nbdash", "链路断开 reason=" .. string.format("0x%02X", reason))
+        record("断链 0x" .. string.format("%02X", reason))
         setSta("连接断开, 自动重连")
     end)
 
-    -- 会话失败(组件自动重试; 连续 5 次会熔断停止重连)
+    nbdash.on("state", function(st, msg)
+        record("状态 " .. (STATE_NAMES[st] or st) .. " " .. tostring(msg))
+    end)
+
+    -- 会话失败: 弹出错误详情页(离线可看)
     local failCount = 0
     nbdash.on("fail", function(reason)
         failCount = failCount + 1
         log.warn("nbdash", "会话失败", reason)
-        setSta("会话失败:" .. reason)
-        -- 与组件熔断同步: 连续 5 次失败后 15 秒自动重启一次
+        showError("会话失败", tostring(reason))
+        -- 熔断同步: 连续 5 次失败后 15 秒自动重启(错误页关闭后生效)
         if failCount >= 5 then
             failCount = 0
             sys.timerStart(function()
@@ -256,62 +557,66 @@ sys.taskInit(function()
                     local n, k = fskv.get(NB_NAME_KEY), fskv.get(NB_KEY_KEY)
                     if n and k then
                         nbdash.cred(n, k)
-                        nbdash.start(n, fskv.get(NB_MAC_KEY))
-                        setSta("重连 " .. n)
+                        nbdash.connect(n, fskv.get(NB_MAC_KEY))
+                        record("熔断后自动重连")
                     end
                 end
             end, 15000)
         end
     end)
 
-    -- 认证通过, 遥测轮询自动开始
+    -- 认证通过 → 步骤4: 读取数据(轮询自动开始)
     nbdash.on("ready", function()
         failCount = 0
-        log.info("nbdash", "认证通过")
+        record("认证通过")
         setSta("在线")
     end)
 
-    -- 配对: 车机已就绪, 等待按 P 键
     nbdash.on("pair_ready", function()
-        log.info("nbdash", "请短按车上的 P 键完成配对")
+        record("车机就绪, 等待P键")
         setSta("请短按车上的 P 键")
     end)
 
-    -- 配对成功: 保存三件套凭证
+    -- 步骤4: 配对完成, 保存凭证
     nbdash.on("pair_done", function(key)
-        log.info("nbdash", "配对成功")
+        record("配对成功")
         fskv.set(NB_NAME_KEY, nbdash.target())
         fskv.set(NB_KEY_KEY, key)
         fskv.set(NB_MAC_KEY, nbdash.peer())
         setSta("配对OK")
     end)
 
+    -- 配对失败: 弹出错误详情页, 关闭后回扫描列表
     nbdash.on("pair_fail", function(reason)
         log.warn("nbdash", "配对失败", reason)
-        setSta("配对失败:" .. reason)
-        -- 常见: 车辆已配对(需原App解绑) / 等待P键超时 / 校验失败(勿提前按P)
+        showError("配对失败", tostring(reason))
+        prevScreen = "scan"   -- 关闭错误页后回扫描列表可再次选择
     end)
 
-    -- 原始寄存器读回包(未使用 raw_read 可忽略)
     nbdash.on("read", function(board, reg, payload)
-        log.info("nbdash", string.format("raw board=%02X reg=%02X",
-                 board, reg), payload and payload:toHex() or "")
+        record(string.format("raw %02X/%02X %s", board, reg,
+                payload and payload:toHex() or ""))
     end)
 
-    -- 启动: 有凭证走日常连接, 无凭证自动发现+配对
+    -- 启动: 有凭证直接定点连接进仪表盘; 无凭证显示扫描列表
     local name = fskv.get(NB_NAME_KEY)
     local key  = fskv.get(NB_KEY_KEY)
     local mac  = fskv.get(NB_MAC_KEY)
 
     if name and key then
         nbdash.cred(name, key)
-        nbdash.start(name, mac)  -- mac 为 nil 时退化为定点扫描
+        nbdash.connect(name, mac)
+        setVisible(scanUI.elems, false)
+        setVisible(ui.elems, true)
+        screen = "dash"
         setSta("连接 " .. name)
         log.info("nbdash", "日常模式: 定点连接", name)
     else
-        nbdash.start()           -- 不带参数 = 自动发现
-        setSta("扫描车机中")
-        log.info("nbdash", "首次使用: 自动发现并配对")
+        setVisible(ui.elems, false)
+        setVisible(scanUI.elems, true)
+        screen = "scan"
+        startScan()
+        log.info("nbdash", "首次使用: 扫描并选择车辆配对")
     end
 end)
 
@@ -322,13 +627,13 @@ sys.taskInit(function()
     local logTick = 0
     while 1 do
         sys.wait(300)
-        if ui and nbdash.connected()
+        if ui and screen == "dash" and nbdash.connected()
            and nbdash.state() == nbdash.STATE_READY then
             local info = nbdash.info()
             if info then
                 updateDash(info)
                 logTick = logTick + 1
-                if logTick >= 7 then      -- 约每 2 秒打一次完整日志
+                if logTick >= 7 then
                     logTick = 0
                     log.info("nbdash", json.encode(info))
                 end
