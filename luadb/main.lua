@@ -102,7 +102,7 @@ local function buildUI()
     -- 功率条 (0~3000W, 回收时变绿) ----------------------------
     t.pbar = lvgl.bar_create(lvgl.scr_act(), nil)
     lvgl.obj_set_size(t.pbar, 220, 10)
-    lvgl.obj_set_pos(t.pbar, 50, 192)
+    lvgl.obj_set_pos(t.pbar, 50, 162)
     lvgl.bar_set_range(t.pbar, 0, 3000)
     lvgl.bar_set_value(t.pbar, 0, lvgl.ANIM_OFF)
     lvgl.obj_set_style_local_bg_color(t.pbar, lvgl.BAR_PART_BG,
@@ -125,7 +125,7 @@ local function buildUI()
         lvgl.STATE_DEFAULT, 5)
 
     t.power = mkLabel("功率 --", f16, C.text)
-    lvgl.obj_align(t.power, nil, lvgl.ALIGN_IN_TOP_MID, 0, 204)
+    lvgl.obj_align(t.power, nil, lvgl.ALIGN_IN_TOP_MID, 0, 172)
 
     -- 底部信息行 ----------------------------------------------
     t.info = mkLabel("等待车辆数据", f12, C.dim)
