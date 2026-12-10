@@ -502,8 +502,11 @@ sys.taskInit(function()
     pcall(function() fskv.init() end)
 
     ui = buildUI()
+    setVisible(ui.elems, false)      -- 三个界面同屏构建, 先全部隐藏
     scanUI = buildScanScreen()
+    setVisible(scanUI.elems, false)
     errUI = buildErrorUI()
+    setVisible(errUI.elems, false)   -- 修复: 错误详情页之前从未隐藏, 导致常显重叠
     setupKeys()
 
     -- 步骤1: 扫描结果经事件上报(含名称/RSSI/MAC), 不自动配对

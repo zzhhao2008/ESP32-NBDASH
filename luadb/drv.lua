@@ -13,8 +13,8 @@ local lcd_config = {
 
     -- 屏幕方向配置 (根据您的硬件调整)
     swap_xy = true, -- 交换X/Y轴
-    mirror_x = false, -- 不水平镜像
-    mirror_y = true, -- 垂直镜像
+    mirror_x = true, -- 水平镜像(与mirror_y组合 = 旋转180°)
+    mirror_y = false, -- 垂直镜像
 
     invert_color = true
 }
