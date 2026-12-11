@@ -291,6 +291,8 @@ local function showScanUI()
     renderScan()
 end
 
+local showError   -- 前置声明(selectDevice 中可能提前用到)
+
 local function showDash()
     screen = "dash"
     setVisible(scanUI.elems, false)
@@ -304,7 +306,12 @@ local function selectDevice()
     scanSetSta("连接 " .. d.name .. " …")
     record("选择设备 " .. d.name)
     -- 步骤3: 用户选定, 定点连接(停止扫描, 只连这辆车)
-    nbdash.connect(d.name, d.mac)
+    local ok, rc = nbdash.connect(d.name, d.mac)
+    if not ok then
+        showError("连接启动失败",
+            "nbdash.connect 启动码 " .. tostring(rc) .. "\n按 X 重新扫描")
+        scanSetSta("连接启动失败, 按X重试")
+    end
 end
 
 local function buildScanScreen()
@@ -389,7 +396,7 @@ end
 
 local lastErrorKind = nil
 
-local function showError(kind, reason)
+showError = function(kind, reason)
     lastErrorKind = kind
     record(kind .. ": " .. tostring(reason))
     prevScreen = (screen == "error") and prevScreen or screen
@@ -450,6 +457,7 @@ end
 local lastKeyMs = 0
 
 local function dispatchKey(k)
+    log.info("按键: " .. k)
     if screen == "error" then
         dismissError()
         return

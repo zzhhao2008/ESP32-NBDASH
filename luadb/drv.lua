@@ -27,3 +27,5 @@ if not success then
     return
 end
 qlcd.lvgl_register()
+
+pwm.fade(13,100,500)
