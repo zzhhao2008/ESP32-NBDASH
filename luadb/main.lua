@@ -11,7 +11,9 @@ end
 
 require "drv"
 
-fskv.clear() -- 让每次都是重新开始
+-- 注意: fskv.clear() 必须放在 fskv.init() 之后调用。
+-- 放在文件顶层(init 之前)时 fskv 会直接拒绝(只打印 "call fskv.init() first!!!"),
+-- 静默失败, 凭证不会被清掉。调试重置见 sys.taskInit 内那行注释。
 
 ------------------------------------------------------------
 -- nbdash 凭证 key
@@ -535,6 +537,12 @@ end
 ------------------------------------------------------------
 sys.taskInit(function()
     pcall(function() fskv.init() end)
+
+    -- ⚠️ 调试用: 必须在 fskv.init() 之后才能调用, 否则被 fskv 静默拒绝。
+    -- 需要"全新连接"(清掉已配对凭证)时临时取消注释跑一次, 看到日志确认清空后
+    -- 记得再注释回来; 否则每次开机都会丢掉已配对的 key, 永远进不了日常读数。
+    fskv.clear()
+    log.info("nbdash", "fskv cleared:", fskv.get(NB_NAME_KEY), fskv.get(NB_KEY_KEY))
 
     ui = buildUI()
     setVisible(ui.elems, false)      -- 三个界面同屏构建, 先全部隐藏
