@@ -249,6 +249,18 @@ local function updateDash(info)
     end
 end
 
+-- 断链/会话失败时清空读数: 组件已清空遥测快照, UI 也不能停在旧值上
+local function dashClear(msg)
+    if not ui then return end
+    lvgl.arc_set_value(ui.arc, 0)
+    lvgl.label_set_text(ui.speed, "--")
+    lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
+    lvgl.label_set_text(ui.power, "功率 --")
+    lvgl.label_set_text(ui.batt, "电量 --")
+    lvgl.label_set_text(ui.lock, "")
+    lvgl.label_set_text(ui.info, msg or "离线")
+end
+
 ------------------------------------------------------------
 -- 扫描界面（screen = "scan"）: A/B 移动光标, O 确认, X 重扫
 ------------------------------------------------------------
@@ -548,18 +560,28 @@ sys.taskInit(function()
     nbdash.on("disconnected", function(reason)
         record("断链 0x" .. string.format("%02X", reason))
         setSta("连接断开, 自动重连")
+        dashClear("离线, 自动重连中…")
     end)
 
     nbdash.on("state", function(st, msg)
         record("状态 " .. (STATE_NAMES[st] or st) .. " " .. tostring(msg))
     end)
 
-    -- 会话失败: 弹出错误详情页(离线可看)
+    -- 会话失败: 组件已主动断链并自动重连, dash 上不要反复弹全屏错误页
     local failCount = 0
     nbdash.on("fail", function(reason)
         failCount = failCount + 1
         log.warn("nbdash", "会话失败", reason)
-        showError("会话失败", tostring(reason))
+        record("会话失败 " .. tostring(reason))
+        dashClear("会话失败, 重连中…")
+        if screen ~= "dash" then
+            showError("会话失败", tostring(reason))
+        elseif failCount == 1 then
+            -- 读数过程中首次失败给一次详情(按 O 返回继续后台重连)
+            showError("会话失败", tostring(reason))
+        else
+            setSta("连接失败, 自动重连")
+        end
         -- 熔断同步: 连续 5 次失败后 15 秒自动重启(错误页关闭后生效)
         if failCount >= 5 then
             failCount = 0
@@ -597,9 +619,11 @@ sys.taskInit(function()
         setSta("配对OK")
     end)
 
-    -- 配对失败: 弹出错误详情页, 关闭后回扫描列表
+    -- 配对失败: 停掉后台重连, 弹详情, 关闭后回扫描列表重新选车
     nbdash.on("pair_fail", function(reason)
         log.warn("nbdash", "配对失败", reason)
+        record("配对失败 " .. tostring(reason))
+        nbdash.stop()
         showError("配对失败", tostring(reason))
         prevScreen = "scan"   -- 关闭错误页后回扫描列表可再次选择
     end)
