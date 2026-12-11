@@ -11,6 +11,8 @@ end
 
 require "drv"
 
+fskv.clear() -- 让每次都是重新开始
+
 ------------------------------------------------------------
 -- nbdash 凭证 key
 ------------------------------------------------------------
@@ -88,6 +90,19 @@ end
 
 local function setSta(txt)
     if ui then lvgl.label_set_text(ui.sta, txt) end
+end
+
+-- 凭证 key 必须是 32 字节原始串; 空串/残缺值一律视为无效
+local function keyValid(k)
+    return type(k) == "string" and #k == 32
+end
+
+-- 错误页里展示 key 的实际长度与前 2 字节, 便于区分"没存上"和"内容不对"
+local function keyDesc(k)
+    if type(k) ~= "string" then return "无" end
+    local s = string.format("%dB", #k)
+    if #k >= 2 then s = s .. " " .. k:sub(1, 2):toHex() end
+    return s
 end
 
 local function bootSec()
@@ -432,7 +447,7 @@ showError = function(kind, reason)
             nbdash.target() or "-",
             peer and peer:toHex() or "-",
             (cred.name and cred.name ~= "") and cred.name or "-",
-            fskv.get(NB_KEY_KEY) and "已保存" or "无")
+            keyDesc(fskv.get(NB_KEY_KEY)))
         lvgl.label_set_text(errUI.ctx, ctx)
 
         -- 事件历史
@@ -549,7 +564,7 @@ sys.taskInit(function()
     nbdash.on("connected", function(mtu)
         record("已连接 MTU=" .. mtu)
         showDash()                              -- 步骤3: 进入配对/读数界面
-        if not fskv.get(NB_KEY_KEY) then
+        if not keyValid(fskv.get(NB_KEY_KEY)) then
             setSta("发起配对")
             nbdash.pair()                       -- 步骤3: 开始配对流程
         else
@@ -588,7 +603,7 @@ sys.taskInit(function()
             sys.timerStart(function()
                 if not nbdash.connected() then
                     local n, k = fskv.get(NB_NAME_KEY), fskv.get(NB_KEY_KEY)
-                    if n and k then
+                    if n and keyValid(k) then
                         nbdash.cred(n, k)
                         nbdash.connect(n, fskv.get(NB_MAC_KEY))
                         record("熔断后自动重连")
@@ -610,13 +625,17 @@ sys.taskInit(function()
         setSta("请短按车上的 P 键")
     end)
 
-    -- 步骤4: 配对完成, 保存凭证
+    -- 步骤4: 配对完成, 保存凭证并回读自检
     nbdash.on("pair_done", function(key)
-        record("配对成功")
+        record(string.format("配对成功 key=%dB %s", #key, key:sub(1, 2):toHex()))
         fskv.set(NB_NAME_KEY, nbdash.target())
         fskv.set(NB_KEY_KEY, key)
         fskv.set(NB_MAC_KEY, nbdash.peer())
-        setSta("配对OK")
+        local chk = fskv.get(NB_KEY_KEY)
+        if not keyValid(chk) then
+            record("警告: key 持久化异常 len=" .. tostring(chk and #chk))
+        end
+        setSta("配对OK, 重新认证…")
     end)
 
     -- 配对失败: 停掉后台重连, 弹详情, 关闭后回扫描列表重新选车
@@ -633,12 +652,22 @@ sys.taskInit(function()
                 payload and payload:toHex() or ""))
     end)
 
-    -- 启动: 有凭证直接定点连接进仪表盘; 无凭证显示扫描列表
+    -- 启动: 有凭证直接定点连接进仪表盘; 无凭证(或凭证损坏)显示扫描列表
     local name = fskv.get(NB_NAME_KEY)
     local key  = fskv.get(NB_KEY_KEY)
     local mac  = fskv.get(NB_MAC_KEY)
 
+    if type(name) ~= "string" or #name == 0 then name = nil end
+    if not keyValid(key) then
+        if key ~= nil then
+            log.warn("nbdash", "本地 key 长度异常, 已丢弃, len=" .. tostring(#key))
+            pcall(fskv.del, NB_KEY_KEY)
+        end
+        key = nil
+    end
+
     if name and key then
+        log.info("nbdash", "日常模式 key", #key, key:sub(1, 4):toHex())
         nbdash.cred(name, key)
         nbdash.connect(name, mac)
         setVisible(scanUI.elems, false)
@@ -672,6 +701,23 @@ sys.taskInit(function()
                     logTick = 0
                     log.info("nbdash", json.encode(info))
                 end
+            end
+        end
+    end
+end)
+
+-- 单独加速刷新速度
+sys.taskInit(function()
+    local logTick = 0
+    while 1 do
+        sys.wait(200)
+        if ui and screen == "dash" and nbdash.connected()
+           and nbdash.state() == nbdash.STATE_READY then
+            local speed = nbdash.get(nbdash.FIELD_SPEED)
+            if speed then
+                local tab = {}
+                tab.speed = speed
+                updateDash(tab)
             end
         end
     end

@@ -28,4 +28,5 @@ if not success then
 end
 qlcd.lvgl_register()
 
+pwm.open(13, 5000, 0)
 pwm.fade(13,100,500)
