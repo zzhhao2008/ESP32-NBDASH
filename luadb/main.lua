@@ -220,7 +220,8 @@ local function updateDash(info)
 
     if info.power then
         local w = math.floor(info.power + 0.5)
-        lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 3000), lvgl.ANIM_ON)
+        -- ANIM_OFF: 骑行时功率变化快, 动画会带来明显滞后感
+        lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 3000), lvgl.ANIM_OFF)
         if w >= 0 then
             lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC,
                 lvgl.STATE_DEFAULT, lvgl.color_hex(C.orange))
@@ -698,14 +699,15 @@ end)
 sys.taskInit(function()
     local logTick = 0
     while 1 do
-        sys.wait(300)
+        -- 150ms 刷新: 组件侧车速/功率已到 3~4Hz, 300ms 的 UI 周期会成为瓶颈
+        sys.wait(150)
         if ui and screen == "dash" and nbdash.connected()
            and nbdash.state() == nbdash.STATE_READY then
             local info = nbdash.info()
             if info then
                 updateDash(info)
                 logTick = logTick + 1
-                if logTick >= 7 then
+                if logTick >= 14 then
                     logTick = 0
                     log.info("nbdash", json.encode(info))
                 end
