@@ -4,13 +4,13 @@ import ctypes, ctypes.wintypes as wt, math, random, struct, zlib, os
 # ---------- 与 main.lua 一致的粒子参数 ----------
 W, H = 320, 240
 CX, CY = 160, 112
-SPAWN_MIN, SPAWN_MAX = 16, 130
+SPAWN_MIN, SPAWN_MAX = 14, 75
 V_MIN, V_MAX = 70, 300
-P_MAX = 80
-LIFE_MIN, LIFE_MAX = 0.55, 1.25
+P_MAX = 52
+LIFE_MIN, LIFE_MAX = 0.50, 1.05
 R0_MIN, R0_MAX = 16, 30
 ACC = 0.9
-TRAIL_T1, TRAIL_T2 = 0.028, 0.095
+TRAIL_T1, TRAIL_T2 = 0.028, 0.085
 A_MIN, A_MAX = 170, 255
 EDGE_FADE = 36
 ICON_DX = 7
@@ -40,7 +40,7 @@ def spawn(k):
     a0 = (A_MIN + (A_MAX - A_MIN) * random.random()) * (0.55 + 0.45 * k)
     parts.append(dict(x=CX + ca * r0, y=CY + sa * r0, vx=ca * sp, vy=sa * sp,
                       age=0.0, life=LIFE_MIN + (LIFE_MAX - LIFE_MIN) * random.random(),
-                      a0=a0, w=4 if random.random() < 0.30 else 2))
+                      a0=a0, w=5 if random.random() < 0.30 else 3))
 
 
 def step(dt, k):
@@ -102,7 +102,7 @@ def render():
         hf = clamp(p["age"] / TRAIL_T1, 0, 1)
         xt = p["x"] - p["vx"] * TRAIL_T2 * tf; yt = p["y"] - p["vy"] * TRAIL_T2 * tf
         xh = p["x"] - p["vx"] * TRAIL_T1 * hf; yh = p["y"] - p["vy"] * TRAIL_T1 * hf
-        if a > 40: line(xt, yt, xh, yh, 1, a * 0.32)
+        if a > 70: line(xt, yt, xh, yh, 2, a * 0.32)
         line(xh, yh, p["x"], p["y"], p["w"], a)
     return scr
 

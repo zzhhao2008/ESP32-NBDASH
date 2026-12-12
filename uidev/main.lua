@@ -53,14 +53,14 @@ local T_REL  = 1.1           -- 回落 100 → 10
 -- 粒子参数（随车速 k = 0..1 线性插值）
 ------------------------------------------------------------
 local CX, CY   = 160, 112    -- 发射中心 = 速度数字视觉中心
-local SPAWN_MIN, SPAWN_MAX = 16, 130   -- 每秒生成数
+local SPAWN_MIN, SPAWN_MAX = 14, 75    -- 每秒生成数（高速卡顿, 控制画线次数）
 local V_MIN,   V_MAX   = 70, 300      -- 初速 px/s
-local P_MAX    = 80        -- 并发上限（= 每帧最多 ~160 次画线）
-local LIFE_MIN, LIFE_MAX = 0.55, 1.25 -- 存活时间 s
+local P_MAX    = 52        -- 并发上限（= 每帧最多 ~104 次画线）
+local LIFE_MIN, LIFE_MAX = 0.50, 1.05 -- 存活时间 s
 local R0_MIN,  R0_MAX  = 16, 30       -- 出生半径（避开数字正中心）
 local ACC      = 0.9       -- 向外加速系数（越飞越快）
 local TRAIL_T1 = 0.028     -- 头段回溯时间 s（亮）
-local TRAIL_T2 = 0.095     -- 尾段回溯时间 s（淡）
+local TRAIL_T2 = 0.085     -- 尾段回溯时间 s（淡）
 local A_MIN,   A_MAX   = 170, 255    -- 粒子基础不透明度
 local EDGE_FADE = 36       -- 距屏幕边缘多少 px 开始淡出（防止边缘突然消失）
 
@@ -207,7 +207,7 @@ local function spawnParticle(k)
         age = 0,
         life = LIFE_MIN + (LIFE_MAX - LIFE_MIN) * math.random(),
         a0 = a0,
-        w = (math.random() < 0.30) and 4 or 2,   -- 少量粗粒子做点缀
+        w = (math.random() < 0.30) and 5 or 3,   -- 主体 3px, 少量 5px 粗粒子
     }
 end
 
@@ -254,8 +254,8 @@ local function drawParticles(cv)
             local yt = p.y - p.vy * TRAIL_T2 * tf
             local xh = p.x - p.vx * TRAIL_T1 * hf
             local yh = p.y - p.vy * TRAIL_T1 * hf
-            if a > 40 then
-                drawLine(cv, xt, yt, xh, yh, 1, a * 0.32)   -- 尾段：淡
+            if a > 70 then
+                drawLine(cv, xt, yt, xh, yh, 2, a * 0.32)   -- 尾段：淡
             end
             drawLine(cv, xh, yh, p.x, p.y, p.w, a)          -- 头段：亮
         end
