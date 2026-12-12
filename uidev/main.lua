@@ -1,20 +1,19 @@
 -- ============================================================
--- uidev/main.lua —— 九号仪表风格「氮气加速」特效演示 (LVGL 7.4 / 320x240)
+-- uidev/main.lua —— 「氮气加速」粒子特效演示 (LVGL 7.4 / 320x240)
 --
 -- 画面构成（z 从下到上）：
---   1. 氮气背景：黑底 + 连续不断的倾斜红色色块，从屏幕中线向左右两侧扩散，
---      边缘用 4 层不同宽度/不透明度叠画做羽化。用 canvas 预渲染成两块
---      「可横向无缝平铺」的 tile，运行期只改两个 canvas 的 x 坐标做滚动，
---      每帧没有逐像素运算，320x240 全屏刷新也能稳在 20~30fps。
---   2. NOS 图标 /luadb/nos.png (128x64)，屏幕中间靠上
---   3. 速度数字（JBM56 56px，10 → 100 循环加速）
+--   1. 粒子层：整屏一块 canvas，白色粒子从屏幕中心（= 速度数字后面）
+--      向四周发射，带拖尾；粒子数量/飞行速度/亮度都随车速提升。
+--   2. NOS 图标 /luadb/nos.png (128x64)，速度数字上方（z 在速度下方），
+--      横向做了光学居中修正（图片内容偏左，整体右移 ICON_DX）
+--   3. 速度数字（JBM56 56px，10 → 100 循环加速，屏幕正中）
 --   4. 单位、功率条、氮气功率读数
 --
 -- 速度 > 70 km/h：数字转红并闪烁。
 --
--- 可调参数集中在下面「参数区」，改常量即可改手感。
--- 色块表 BANDS 由 uidev/_mock_final.py 离线标定导出（同一套几何与分层），
--- 想换图案就改那个脚本重新导出。
+-- 粒子层每帧：zbuff 清零(memset) + 每个粒子画 2 段线（尾段淡、头段亮），
+-- 全部走 LVGL 软件渲染，没有逐像素的 Lua 运算，320x240 全屏约 20fps。
+-- 旋钮集中在「参数区」，想改观感只动那一段。
 -- ============================================================
 PROJECT = "SMC"
 VERSION = "1.0.0"
@@ -34,7 +33,6 @@ require "drv"
 -- 参数区
 ------------------------------------------------------------
 -- 屏幕 320x240（与 drv.lua 的 lcd_config 一致）
-local TW, TH = 160, 240      -- 单侧 tile 宽 / 高：左半屏与右半屏各一块
 local CF_TRUE_COLOR = 4      -- LV_IMG_CF_TRUE_COLOR（LVGL 7 枚举值）
 
 local FONT_SPEED_PATH = "/luadb/JBM56.bin"
@@ -51,75 +49,54 @@ local T_ACC  = 5.0           -- 加速段 10 → 100
 local T_HOLD = 1.0           -- 满速保持
 local T_REL  = 1.1           -- 回落 100 → 10
 
--- 色块滚动速度（像素/秒）：低速时轻微飘动，满氮气时明显外扩
-local SCROLL_MIN, SCROLL_MAX = 45, 380
+------------------------------------------------------------
+-- 粒子参数（随车速 k = 0..1 线性插值）
+------------------------------------------------------------
+local CX, CY   = 160, 112    -- 发射中心 = 速度数字视觉中心
+local SPAWN_MIN, SPAWN_MAX = 16, 130   -- 每秒生成数
+local V_MIN,   V_MAX   = 70, 300      -- 初速 px/s
+local P_MAX    = 80        -- 并发上限（= 每帧最多 ~160 次画线）
+local LIFE_MIN, LIFE_MAX = 0.55, 1.25 -- 存活时间 s
+local R0_MIN,  R0_MAX  = 16, 30       -- 出生半径（避开数字正中心）
+local ACC      = 0.9       -- 向外加速系数（越飞越快）
+local TRAIL_T1 = 0.028     -- 头段回溯时间 s（亮）
+local TRAIL_T2 = 0.095     -- 尾段回溯时间 s（淡）
+local A_MIN,   A_MAX   = 170, 255    -- 粒子基础不透明度
+local EDGE_FADE = 36       -- 距屏幕边缘多少 px 开始淡出（防止边缘突然消失）
 
--- 整体亮度缩放（1.0 = 标定原值；调小 => 黑底更多、压字更清楚）
-local BAND_OPA = 0.82
-
--- 版面（y 坐标，控件都按 ALIGN_IN_TOP_MID 居中摆放）
+------------------------------------------------------------
+-- 版面（y 坐标，控件都按 ALIGN_IN_TOP_MID 摆放）
+------------------------------------------------------------
 local LAY = {
-    icon    = 8,      -- NOS 图标顶部（128x64 => 8..72，速度数字压在其下沿）
-    speed   = 70,     -- 速度数字顶部（56px 字体，笔画约 75..116）
-    unit    = 128,    -- KM/H
-    bar     = 154,    -- 功率条
-    pwTitle = 166,    -- "氮气功率"
-    power   = 186,    -- "4200W"
+    icon    = 28,     -- NOS 图标顶部（内容实际 30..86，与速度数字留少量间隙）
+    speed   = 86,     -- 速度数字顶部（56px 字体，笔画约 91..132 ≈ 屏幕正中）
+    unit    = 146,    -- KM/H
+    bar     = 166,    -- 功率条
+    pwTitle = 176,    -- "氮气功率"
+    power   = 196,    -- "4200W"
 }
+
+-- 图标光学修正：PNG 内容的浓密部分在列 8..106（光学中心=57），
+-- 而图像几何中心是 64，所以整体右移 7px 才是"看着居中"
+local ICON_DX = 7
 
 local C = {
     bg        = 0x000000,
     text      = 0xF2F6FA,
     dim       = 0x8A949E,
-    red       = 0xFF3036,    -- 色块主体
-    redHot    = 0xFF6E64,    -- 色块热芯
+    spark     = 0xFFFFFF,    -- 粒子
     alert     = 0xFF4A52,    -- 超速红字
+    redHot    = 0xFF6E64,    -- 氮气阶段强调色
     track     = 0x2A1014,    -- 功率条底槽
     barIndic  = 0xFF3A40,
 }
-
--- 色块表：{ a=倾角(度), x=中心x, y=中心y, l=长度, th=厚度, opa=不透明度 }
-local BANDS = {
-    { a = 154.0, x =  48.7, y =   5.1, l = 218.4, th = 10.8, opa = 187 },
-    { a = 174.6, x =  98.7, y =  40.2, l = 141.0, th =  8.6, opa = 154 },
-    { a = 175.6, x =  78.8, y =  67.2, l = 168.1, th =  6.7, opa = 157 },
-    { a = 159.0, x =  69.3, y =  92.4, l = 176.6, th = 10.0, opa = 130 },
-    { a = 172.6, x =  89.5, y = 120.7, l = 218.3, th =  6.5, opa = 163 },
-    { a = 175.7, x = 146.6, y = 145.0, l = 206.0, th =  7.7, opa = 132 },
-    { a = 155.8, x =  41.6, y = 141.4, l = 188.0, th = 10.3, opa = 196 },
-    { a = 180.0, x =  81.6, y = 186.0, l = 217.2, th =  9.7, opa = 147 },
-    { a = 180.6, x =  43.0, y = 199.6, l = 175.2, th = 10.6, opa = 131 },
-    { a = 153.4, x = 134.3, y = 223.6, l = 226.5, th = 12.6, opa = 194 },
-    -- 细亮线，给画面加「火花」细节
-    { a = 160.7, x = 132.9, y = 193.7, l = 147.3, th =  2.1, opa = 224 },
-    { a = 158.3, x =  20.8, y =  78.4, l = 110.8, th =  2.5, opa = 201 },
-    { a = 170.8, x = 160.0, y =  53.6, l = 108.9, th =  2.3, opa = 178 },
-    { a = 159.8, x =   7.6, y =  77.1, l = 122.7, th =  2.8, opa = 205 },
-    { a = 159.7, x =  35.5, y = 118.0, l = 127.1, th =  2.2, opa = 168 },
-}
-
--- 羽化分层：k=相对厚度的倍数, o=相对不透明度的倍数
-local LAYERS = {
-    { k = 2.40, o = 0.12, hot = false },   -- 外光晕
-    { k = 1.60, o = 0.36, hot = false },   -- 过渡
-    { k = 1.00, o = 1.00, hot = false },   -- 主体
-    { k = 0.42, o = 0.55, hot = true  },   -- 热芯
-}
-
-local RAD, PI = math.pi / 180, math.pi
-
--- draw_line_dsc_t.color 是 lv_color_t.full（RGB565 16bit），
--- 与样式接口一样必须先经过 color_hex 转换，不能直接塞 0xRRGGBB
-local COL_CORE = lvgl.color_hex(C.red)
-local COL_HOT  = lvgl.color_hex(C.redHot)
 
 ------------------------------------------------------------
 -- 运行时状态
 ------------------------------------------------------------
 local ui = {}                -- 控件句柄
 local g = {
-    off = 0,                  -- 色块滚动相位 0..TW
-    t = 0,                    -- 演示时间
+    t = 0,                   -- 演示时间
     speed = SPEED_MIN,
     power = POWER_MIN,
     lastText = "",
@@ -127,13 +104,20 @@ local g = {
     lastPwText = "",
     lastPw = -1,
     lastBoost = nil,
-    bgOK = false,             -- canvas 是否创建成功
+    bgOK = false,            -- canvas 是否创建成功
 }
+
+local parts = {}             -- 粒子池
+local spawnAcc = 0           -- 生成累加器
 
 ------------------------------------------------------------
 -- 通用小工具
 ------------------------------------------------------------
 local function color(v) return lvgl.color_hex(v) end
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo elseif v > hi then return hi else return v end
+end
 
 -- 字体：优先内置字库，缺失时退化，避免 nil 传给样式接口
 local function fontOf(name, fallback)
@@ -152,19 +136,8 @@ local function mkLabel(txt, font, colorHex, parent)
     return o
 end
 
-local function transparent(o)
-    lvgl.obj_set_style_local_bg_opa(o, lvgl.OBJ_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
-    lvgl.obj_set_style_local_border_width(o, lvgl.OBJ_PART_MAIN,
-        lvgl.STATE_DEFAULT, 0)
-    lvgl.obj_set_style_local_radius(o, lvgl.OBJ_PART_MAIN,
-        lvgl.STATE_DEFAULT, 0)
-    lvgl.obj_set_style_local_pad_all(o, lvgl.OBJ_PART_MAIN,
-        lvgl.STATE_DEFAULT, 0)
-end
-
 ------------------------------------------------------------
--- 背景 tile 绘制（一次性）
+-- 粒子层：整屏 canvas + 画线
 ------------------------------------------------------------
 local pts = { { 0, 0 }, { 0, 0 } }   -- 复用点表，避免每帧新建 table
 -- 注意：lvgl.draw_line_dsc_t() 内部是 lua_newuserdata，内存未清零，
@@ -175,13 +148,17 @@ dsc.dash_gap    = 0
 dsc.blend_mode  = 0          -- LV_BLEND_MODE_NORMAL
 dsc.round_start = 0
 dsc.round_end   = 0
-dsc.raw_end     = 0          -- 0 = 端面垂直于轴线（倾斜色块）
+dsc.raw_end     = 0
 
-local function drawLine(cv, x1, y1, x2, y2, w, opa, color565)
+-- draw_line_dsc_t.color 是 lv_color_t.full（RGB565 16bit），
+-- 与样式接口一样必须先经过 color_hex 转换，不能直接塞 0xRRGGBB
+local COL_SPARK = lvgl.color_hex(C.spark)
+
+local function drawLine(cv, x1, y1, x2, y2, w, opa)
     local wi = math.floor(w + 0.5)
     if wi < 1 then wi = 1 end
     local op = math.floor(opa + 0.5)
-    if op < 5 then return end
+    if op < 6 then return end
     if op > 255 then op = 255 end
 
     pts[1][1] = math.floor(x1 + 0.5)
@@ -189,91 +166,120 @@ local function drawLine(cv, x1, y1, x2, y2, w, opa, color565)
     pts[2][1] = math.floor(x2 + 0.5)
     pts[2][2] = math.floor(y2 + 0.5)
 
-    dsc.color = color565
+    dsc.color = COL_SPARK
     dsc.width = wi
     dsc.opa   = op
     lvgl.canvas_draw_line(cv, pts, 2, dsc)
 end
 
--- 把整张 tile 画出来；mirror=true 时按 x 轴镜像（给右半屏用）
-local function paintTile(cv, mirror)
-    local t0 = mcu.ticks()
-    local n = 0
+-- 距屏幕边缘的淡出系数（0..1），防止粒子飞出时突然消失
+local function edgeFade(x, y)
+    local f = 1
+    if x < EDGE_FADE then f = x / EDGE_FADE end
+    if x > 320 - EDGE_FADE then
+        local t = (320 - x) / EDGE_FADE
+        if t < f then f = t end
+    end
+    if y < EDGE_FADE then
+        local t = y / EDGE_FADE
+        if t < f then f = t end
+    end
+    if y > 240 - EDGE_FADE then
+        local t = (240 - y) / EDGE_FADE
+        if t < f then f = t end
+    end
+    if f < 0 then f = 0 end
+    return f
+end
 
-    for i = 1, #BANDS do
-        local b = BANDS[i]
-        local ang = b.a * RAD
-        if mirror then ang = PI - ang end      -- 镜像后倾角反号
+local function spawnParticle(k)
+    local ang = math.random() * 6.2831853
+    local ca, sa = math.cos(ang), math.sin(ang)
+    local sp = (V_MIN + (V_MAX - V_MIN) * k) * (0.65 + 0.70 * math.random())
+    local r0 = R0_MIN + (R0_MAX - R0_MIN) * math.random()
+    local a0 = A_MIN + (A_MAX - A_MIN) * math.random()
+    a0 = a0 * (0.55 + 0.45 * k)            -- 低速时整体更暗
+    parts[#parts + 1] = {
+        x = CX + ca * r0,
+        y = CY + sa * r0,
+        vx = ca * sp,
+        vy = sa * sp,
+        age = 0,
+        life = LIFE_MIN + (LIFE_MAX - LIFE_MIN) * math.random(),
+        a0 = a0,
+        w = (math.random() < 0.30) and 4 or 2,   -- 少量粗粒子做点缀
+    }
+end
 
-        local dx = math.cos(ang) * b.l
-        local dy = math.sin(ang) * b.l
-        -- 镜像时中心点也要镜像（几何镜像 == 像素镜像，线框对称）
-        local cx = mirror and (TW - b.x) or b.x
-        local x1, y1 = cx - dx * 0.5, b.y - dy * 0.5
-        local x2, y2 = cx + dx * 0.5, b.y + dy * 0.5
+local function stepParticles(dt, k)
+    -- 生成
+    spawnAcc = spawnAcc + (SPAWN_MIN + (SPAWN_MAX - SPAWN_MIN) * k) * dt
+    while spawnAcc >= 1 do
+        spawnAcc = spawnAcc - 1
+        if #parts < P_MAX then spawnParticle(k) end
+    end
 
-        local pad = b.th * LAYERS[1].k
-        if not (math.max(y1, y2) + pad < 0 or math.min(y1, y2) - pad > TH) then
-            -- 横向 -TW / 0 / +TW 三份，保证 tile 左右接缝无缝
-            for k = -1, 1 do
-                local bx1, bx2 = x1 + k * TW, x2 + k * TW
-                if not (math.max(bx1, bx2) + pad < 0
-                        or math.min(bx1, bx2) - pad > TW) then
-                    for li = 1, #LAYERS do
-                        local L = LAYERS[li]
-                        drawLine(cv, bx1, y1, bx2, y2,
-                            b.th * L.k,
-                            b.opa * BAND_OPA * L.o,
-                            L.hot and COL_HOT or COL_CORE)
-                        n = n + 1
-                    end
-                end
+    -- 运动 + 淘汰
+    for i = #parts, 1, -1 do
+        local p = parts[i]
+        p.age = p.age + dt
+        if p.age >= p.life then
+            table.remove(parts, i)
+        else
+            local acc = 1 + ACC * dt
+            p.vx = p.vx * acc
+            p.vy = p.vy * acc
+            p.x = p.x + p.vx * dt
+            p.y = p.y + p.vy * dt
+            if p.x < -8 or p.x > 328 or p.y < -8 or p.y > 248 then
+                table.remove(parts, i)
             end
         end
     end
+end
 
-    log.info("nosfx", string.format("tile %s: %d 条线, %dms",
-        mirror and "R" or "L", n, mcu.ticks() - t0))
+local function drawParticles(cv)
+    for i = 1, #parts do
+        local p = parts[i]
+        -- 生命周期淡入淡出 + 边缘淡出
+        local fade = clamp(p.age / 0.05, 0, 1)
+            * clamp((p.life - p.age) / (p.life * 0.4), 0, 1)
+            * edgeFade(p.x, p.y)
+        local a = p.a0 * fade
+        if a > 8 then
+            -- 拖尾按存活时间截短（刚出生时不能倒着画到出生点之前）
+            local tf = clamp(p.age / TRAIL_T2, 0, 1)
+            local hf = clamp(p.age / TRAIL_T1, 0, 1)
+            local xt = p.x - p.vx * TRAIL_T2 * tf
+            local yt = p.y - p.vy * TRAIL_T2 * tf
+            local xh = p.x - p.vx * TRAIL_T1 * hf
+            local yh = p.y - p.vy * TRAIL_T1 * hf
+            if a > 40 then
+                drawLine(cv, xt, yt, xh, yh, 1, a * 0.32)   -- 尾段：淡
+            end
+            drawLine(cv, xh, yh, p.x, p.y, p.w, a)          -- 头段：亮
+        end
+    end
 end
 
 ------------------------------------------------------------
 -- 建界面
 ------------------------------------------------------------
 local function buildBg()
-    -- 两个「半屏窗口」：自身透明，只负责裁剪各自的 canvas
-    ui.contL = lvgl.obj_create(lvgl.scr_act(), nil)
-    lvgl.obj_set_size(ui.contL, TW, TH)
-    lvgl.obj_set_pos(ui.contL, 0, 0)
-    transparent(ui.contL)
-
-    ui.contR = lvgl.obj_create(lvgl.scr_act(), nil)
-    lvgl.obj_set_size(ui.contR, TW, TH)
-    lvgl.obj_set_pos(ui.contR, TW, 0)
-    transparent(ui.contR)
-
-    -- 每侧一块 tile 缓冲区（PSRAM），两块 canvas 共用同一份数据做无缝滚动
+    -- 整屏一块 canvas，压在最底层
     -- 注意：luat 的 canvas_set_buffer 会在 canvas 的 CLEANUP 信号里 free 这块内存，
-    --       所以不要让 canvas 被 obj_del，也别让 zbuff 先被 GC（ui.bufL/bufR 持有引用）
-    local bufL, err1 = zbuff.create({ TW, TH, 16 }, 0, zbuff.HEAP_AUTO)
-    local bufR, err2 = zbuff.create({ TW, TH, 16 }, 0, zbuff.HEAP_AUTO)
-    if not bufL or not bufR then
-        log.error("nosfx", "zbuff 申请失败:", err1 or "", err2 or "")
+    --       所以不要让 canvas 被 obj_del，也别让 zbuff 先被 GC（ui.buf 持有引用）
+    local buf, err = zbuff.create({ 320, 240, 16 }, 0, zbuff.HEAP_AUTO)
+    if not buf then
+        log.error("nosfx", "zbuff 申请失败:", err or "")
         return false
     end
-    ui.bufL, ui.bufR = bufL, bufR
+    ui.buf = buf
 
-    local function mkCanvas(par, buf)
-        local cv = lvgl.canvas_create(par, nil)
-        lvgl.canvas_set_buffer(cv, buf, TW, TH, CF_TRUE_COLOR)
-        lvgl.obj_set_pos(cv, 0, 0)
-        return cv
-    end
-
-    ui.cvLA = mkCanvas(ui.contL, bufL)
-    ui.cvLB = mkCanvas(ui.contL, bufL)
-    ui.cvRA = mkCanvas(ui.contR, bufR)
-    ui.cvRB = mkCanvas(ui.contR, bufR)
-
+    local cv = lvgl.canvas_create(lvgl.scr_act(), nil)
+    lvgl.canvas_set_buffer(cv, buf, 320, 240, CF_TRUE_COLOR)
+    lvgl.obj_set_pos(cv, 0, 0)
+    ui.cv = cv
     return true
 end
 
@@ -283,12 +289,12 @@ local function buildUI()
 
     g.bgOK = buildBg()
 
-    -- NOS 图标：屏幕中间靠上；先于速度标签创建 => z 在速度下方
+    -- NOS 图标：速度数字上方；先创建 => z 在速度下方；ICON_DX 做光学居中
     ui.icon = lvgl.img_create(lvgl.scr_act(), nil)
     lvgl.img_set_src(ui.icon, ICON_PATH)
-    lvgl.obj_align(ui.icon, nil, lvgl.ALIGN_IN_TOP_MID, 0, LAY.icon)
+    lvgl.obj_align(ui.icon, nil, lvgl.ALIGN_IN_TOP_MID, ICON_DX, LAY.icon)
 
-    -- 速度（JBM56，56px）
+    -- 速度（JBM56，56px，屏幕正中）
     local fSpeed = lvgl.font_load(FONT_SPEED_PATH)
     if not fSpeed then
         log.warn("nosfx", "JBM56 加载失败, 退化为 opposans_m_22")
@@ -332,19 +338,8 @@ local function buildUI()
 end
 
 ------------------------------------------------------------
--- 每帧：滚动色块 + 刷新读数
+-- 每帧
 ------------------------------------------------------------
-local function place()
-    local off = math.floor(g.off + 0.5)
-    if off >= TW then off = off - TW end
-    -- 左半屏：可见内容 = L[(off + x) % TW] => 相位增大即内容向左流
-    lvgl.obj_set_pos(ui.cvLA, -off, 0)
-    lvgl.obj_set_pos(ui.cvLB, TW - off, 0)
-    -- 右半屏：镜像 tile，可见内容 = R[(x' - off) % TW] => 内容向右流
-    lvgl.obj_set_pos(ui.cvRA, off, 0)
-    lvgl.obj_set_pos(ui.cvRB, off - TW, 0)
-end
-
 local function setSpeedText(idx, colorHex)
     local txt = string.format("%d", idx)
     if txt ~= g.lastText then
@@ -376,7 +371,7 @@ local function step(dt)
     end
     if r < 0 then r = 0 end
 
-    -- 顶部轻微抖动，避免数字死板
+    -- 满速轻微抖动，避免数字死板
     local jitter = 0
     if r > 0.97 then jitter = math.sin(g.t * 21) * 0.6 end
 
@@ -384,12 +379,13 @@ local function step(dt)
     g.power = POWER_MIN + (POWER_MAX - POWER_MIN) * (r ^ 1.15)
 
     --------------------------------------------------------
-    -- 2. 色块滚动（速度随氮气功率上升）
+    -- 2. 粒子层（随车速调节密度/速度/亮度）
     --------------------------------------------------------
     if g.bgOK then
-        local k = (g.power - POWER_MIN) / (POWER_MAX - POWER_MIN)
-        g.off = (g.off + (SCROLL_MIN + (SCROLL_MAX - SCROLL_MIN) * k) * dt) % TW
-        place()
+        local k = clamp((g.speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN), 0, 1)
+        stepParticles(dt, k)
+        ui.buf:clear(0)                    -- 黑底 memset，比逐像素快
+        drawParticles(ui.cv)
     end
 
     --------------------------------------------------------
@@ -434,19 +430,8 @@ end
 ------------------------------------------------------------
 sys.taskInit(function()
     buildUI()
-
-    -- 预渲染两块 tile（先隐藏，画完再显示，避免看到半成品）
-    if g.bgOK then
-        lvgl.obj_set_hidden(ui.contL, true)
-        lvgl.obj_set_hidden(ui.contR, true)
-        ui.bufL:clear(0)                          -- 黑底（memset，比逐像素快）
-        paintTile(ui.cvLA, false)
-        ui.bufR:clear(0)
-        paintTile(ui.cvRB, true)
-        place()
-        lvgl.obj_set_hidden(ui.contL, false)
-        lvgl.obj_set_hidden(ui.contR, false)
-    end
+    math.randomseed(mcu.ticks())
+    if g.bgOK then ui.buf:clear(0) end
 
     local t0 = mcu.ticks()
     while true do
@@ -456,7 +441,7 @@ sys.taskInit(function()
         t0 = now
 
         step(dt)
-        sys.wait(30)
+        sys.wait(28)
     end
 end)
 
