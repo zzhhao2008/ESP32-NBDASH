@@ -218,10 +218,10 @@ local function updateDash(info)
         lvgl.label_set_text(ui.speed, "--")
     end
 
-    if info.power then
+    if info.power and math.abs(info.power)>5 then
         local w = math.floor(info.power + 0.5)
         -- ANIM_OFF: 骑行时功率变化快, 动画会带来明显滞后感
-        lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 3000), lvgl.ANIM_OFF)
+        lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 3000), lvgl.ANIM_ON)
         if w >= 0 then
             lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC,
                 lvgl.STATE_DEFAULT, lvgl.color_hex(C.orange))
@@ -236,8 +236,8 @@ local function updateDash(info)
                 lvgl.STATE_DEFAULT, lvgl.color_hex(C.green))
         end
     else
-        lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
-        lvgl.label_set_text(ui.power, "功率 --")
+        --lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
+        --lvgl.label_set_text(ui.power, "功率 --")
     end
 
     if info.battery then
@@ -248,11 +248,17 @@ local function updateDash(info)
         lvgl.obj_set_style_local_text_color(ui.batt, lvgl.LABEL_PART_MAIN,
             lvgl.STATE_DEFAULT, lvgl.color_hex(c))
     else
-        lvgl.label_set_text(ui.batt, "电量 --")
+        --lvgl.label_set_text(ui.batt, "电量 --")
     end
 
     if info.locked ~= nil then
-        lvgl.label_set_text(ui.lock, info.locked and "已锁车" or "")
+        if info.locked then
+            lvgl.label_set_text(ui.lock, "已锁车")
+        elseif info.gear then
+            lvgl.label_set_text(ui.lock, "已锁车")
+        else
+            lvgl.label_set_text(ui.lock, "未知状态")
+        end
     end
 
     local s = {}
@@ -711,23 +717,6 @@ sys.taskInit(function()
                     logTick = 0
                     log.info("nbdash", json.encode(info))
                 end
-            end
-        end
-    end
-end)
-
--- 单独加速刷新速度
-sys.taskInit(function()
-    local logTick = 0
-    while 1 do
-        sys.wait(200)
-        if ui and screen == "dash" and nbdash.connected()
-           and nbdash.state() == nbdash.STATE_READY then
-            local speed = nbdash.get(nbdash.FIELD_SPEED)
-            if speed then
-                local tab = {}
-                tab.speed = speed
-                updateDash(tab)
             end
         end
     end
