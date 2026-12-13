@@ -56,7 +56,6 @@ sys.taskInit(function()
     -- 启动WIFI
     wlan.init()
     local MAC = wlan.getMac()
-    STATUS.MAC = MAC
     wlan.hostname("DASH_" .. MAC)
     log.info("wlanInited", "MAC", MAC)
     wlan.setMode(wlan.AP)
