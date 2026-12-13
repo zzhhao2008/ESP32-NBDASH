@@ -209,7 +209,7 @@ _G.require = function(m)
 end
 ui = {}
 load("ui")
-load("demo")
+loadfile("demo/demo.lua")()
 buildUI() -- demo.lua 里 require "ui" 被打桩, 载入后手动重建界面
 for i = 1, #tasks do
     local ok, err = pcall(tasks[i])

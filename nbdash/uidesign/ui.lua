@@ -548,6 +548,10 @@ function dashShow(on)
     local was = g.on
     g.on = on and true or false
     lvgl.obj_set_hidden(ui.cont, not g.on)
+    if g.on and ui.cfg then -- 与配置引导页互斥
+        lvgl.obj_set_hidden(ui.cfg, true)
+        ui.cfgOn = false
+    end
     if g.on then
         if g.fxOn then
             ui.buf:clear(0)
@@ -678,6 +682,121 @@ function dashClear(msg)
     lvgl.bar_set_value(ui.bbar, 0, lvgl.ANIM_OFF)
     lvgl.obj_set_style_local_bg_color(ui.bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     g.lastBatBarV, g.lastBatColor = -1, -1
+end
+
+------------------------------------------------------------
+-- 首次配置引导页(手机连 AP → 浏览器配置)
+--   两个二维码: ① 加入 Wi-Fi(内含 SSID/口令)  ② 打开配置页
+--   AP 的 SSID/口令由 wlanfuc.lua 生成, 放在全局 AP_SSID / AP_PASS
+------------------------------------------------------------
+local function mkQR(parent, x, y, text)
+    if not lvgl.qrcode_create then
+        return nil -- 固件没开二维码: 只显示文字提示
+    end
+    local ok, q = pcall(lvgl.qrcode_create, parent, 100, 0xe8f1f6, 0x0b1015)
+    if not ok or not q then
+        log.warn("nbdash", "二维码组件不可用")
+        return nil
+    end
+    if not pcall(lvgl.qrcode_update, q, text) then
+        log.warn("nbdash", "二维码内容生成失败:", text)
+        return nil
+    end
+    lvgl.obj_align(q, parent, lvgl.ALIGN_IN_TOP_LEFT, x, y)
+    return q
+end
+
+local function buildConfig()
+    local c = lvgl.cont_create(lvgl.scr_act(), nil) -- 注意: 不挂在仪表盘容器里
+    lvgl.obj_set_size(c, 320, 240)
+    lvgl.obj_set_pos(c, 0, 0)
+    lvgl.obj_set_style_local_pad_all(c, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_radius(c, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_bg_opa(c, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
+    lvgl.obj_set_style_local_border_width(c, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    ui.cfg = c
+
+    local function lab(txt, font, col, align, dx, dy)
+        local o = lvgl.label_create(c, nil)
+        lvgl.label_set_text(o, txt)
+        setFont(o, font)
+        setColor(o, col)
+        lvgl.obj_align(o, c, align, dx, dy)
+        return o
+    end
+
+    lab("首次配置", F.z16, C.text, lvgl.ALIGN_IN_TOP_MID, 0, 3)
+
+    -- 先用已知信息生成(Wi-Fi 口令在模块加载时就有了), SSID 等 AP 起来后 refreshCfg 回填
+    local ssid0 = AP_SSID or "DASH"
+    local pass0 = AP_PASS or "--------"
+    ui.cfgQR1 = mkQR(c, 26, 22, "WIFI:T:WPA;S:" .. ssid0 .. ";P:" .. pass0 .. ";;")
+    ui.cfgQR2 = mkQR(c, 194, 22, "http://192.168.4.1/")
+    lab("① 加入 Wi-Fi", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, -84, 126)
+    lab("② 打开配置页", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 84, 126)
+
+    ui.cfgSsid = lab(ssid0, F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 0, 143)
+    ui.cfgPass = lab("密码 " .. pass0, F.z12, C.text, lvgl.ALIGN_IN_TOP_MID, 0, 159)
+    lab("http://192.168.4.1/", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 0, 175)
+
+    ui.cfgSta = lab("等待手机配置", F.z16, C.accent, lvgl.ALIGN_IN_TOP_MID, 0, 192)
+    lab("配置完成后自动进入仪表盘", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 0, 216)
+
+    lvgl.obj_set_hidden(c, true)
+    ui.cfgOn = false
+end
+
+-- 显示/隐藏首次配置引导页(与仪表盘互斥)
+function configShow(on)
+    if ui.cfg == nil then
+        if not on then
+            return -- 没建过就别建(日常启动不该白建二维码)
+        end
+        buildConfig()
+    end
+    ui.cfgOn = on and true or false
+    lvgl.obj_set_hidden(ui.cfg, not ui.cfgOn)
+    if ui.cfgOn then
+        dashShow(false)
+    end
+end
+
+-- AP 信息就绪后刷新引导页(SSID/口令/二维码)
+function refreshCfg()
+    if ui.cfg == nil then
+        return
+    end
+    local ssid = AP_SSID or "DASH"
+    local pass = AP_PASS or "--------"
+    if ui.cfgSsid then
+        lvgl.label_set_text(ui.cfgSsid, ssid)
+        lvgl.obj_align(ui.cfgSsid, ui.cfg, lvgl.ALIGN_IN_TOP_MID, 0, 143)
+    end
+    if ui.cfgPass then
+        lvgl.label_set_text(ui.cfgPass, "密码 " .. pass)
+        lvgl.obj_align(ui.cfgPass, ui.cfg, lvgl.ALIGN_IN_TOP_MID, 0, 159)
+    end
+    if ui.cfgQR1 then
+        pcall(lvgl.qrcode_update, ui.cfgQR1, "WIFI:T:WPA;S:" .. ssid .. ";P:" .. pass .. ";;")
+    end
+end
+
+-- 配置页状态行
+function setCfgSta(txt, color)
+    if ui.cfgSta == nil then
+        return
+    end
+    lvgl.label_set_text(ui.cfgSta, tostring(txt or ""))
+    setColor(ui.cfgSta, color or C.accent)
+    lvgl.obj_align(ui.cfgSta, ui.cfg, lvgl.ALIGN_IN_TOP_MID, 0, 192)
+end
+
+function dashVisible()
+    return g.on and true or false
+end
+
+function cfgVisible()
+    return ui.cfgOn and true or false
 end
 
 ------------------------------------------------------------
