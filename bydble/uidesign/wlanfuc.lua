@@ -37,6 +37,10 @@ local function Srv(uri)
             log.info("SRV", "远端请求：获取扫描结果")
             -- 拷贝一份扫描结果
             local scanRes = deepCopy(scanResults)
+            for i = 1, #scanRes do
+                -- 转换MAC
+                scanRes[i].MAC = string.toHex(scanRes[i].MAC)
+            end
             return json.encode({
                 code = 1,
                 msg = "获取成功",
