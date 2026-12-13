@@ -16,30 +16,6 @@ end
 
 require "drv"
 
-------------------------------------------------------------
--- LVGL 320x240, LVGL 7.11
-------------------------------------------------------------
-local C = {
-    bg = 0x2F4F4F,
-    track = 0x1c242c,
-    text = 0xe9eef3,
-    dim = 0x76828f,
-    accent = 0x00c896,
-    orange = 0xff9f43,
-    green = 0x36c26e,
-    amber = 0xf5a623,
-    red = 0xe0555a
-}
-
-local FONTS = {
-    z12 = lvgl.font_get("opposans_m_12"),
-    z16 = lvgl.font_get("opposans_m_16"),
-    z22 = lvgl.font_get("opposans_m_22"),
-    e14 = lvgl.font_get("montserrat_14"),
-    jbm56 = lvgl.font_load("/luadb/JBM56.bin"),
-    jbm96 = lvgl.font_load("/luadb/JBM96.bin")
-}
-
 STATUS = {
     MAC = "", -- 本机MAC
 
@@ -52,6 +28,7 @@ scanBusy = false -- 扫描进行中标志, 防止并发扫描
 ui = {} -- UI内的组件列表
 
 require "tools"
+require "ui" -- screen/buildUI/updateDash/updateDashAdv/dashClear/setSta
 
 -- 记录扫描结果 (scan 事件上报顺序为 name, rssi, mac)
 local function addDevice(name, rssi, mac)
@@ -66,7 +43,7 @@ end
 function startScan()
     if scanBusy then
         record("扫描进行中, 忽略重复请求")
-        return false,"扫描进行中"
+        return false, "扫描进行中"
     end
     scanBusy = true
     scanResults = {}
@@ -81,7 +58,6 @@ function startScan()
 end
 
 require "wlanfuc"
-require "ui"
 
 local CHARGE_NAMES = {
     [0] = "静置",
@@ -89,143 +65,7 @@ local CHARGE_NAMES = {
     [2] = "放电中"
 }
 
---[[
-local function updateDash(info)
-    -- SoC 大圆环 (圆环内居中, 数字由 "--" 变 "100" 后要重新居中)
-    local soc = info.soc
-    lvgl.arc_set_value(ui.arc, clamp(math.floor((soc or 0) + 0.5), 0, 100))
-    lvgl.label_set_text(ui.soc,
-        soc and string.format("%d", math.floor(soc + 0.5)) or "--")
-    lvgl.obj_align(ui.soc, ui.arc, lvgl.ALIGN_CENTER, 0, -14)
-    lvgl.obj_set_style_local_text_color(ui.soc, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(socColor(soc or 0)))
-    lvgl.obj_set_style_local_line_color(ui.arc, lvgl.ARC_PART_INDIC,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(socColor(soc or 0)))
-
-    -- 充放电状态
-    if info.charge_state then
-        lvgl.label_set_text(ui.state, CHARGE_NAMES[info.charge_state] or "?")
-        realignC(ui.state, 3)          -- "" -> "放电中" 后重新贴中, 否则会偏右
-        local c = C.dim
-        if info.charge_state == 1 then c = C.green
-        elseif info.charge_state == 2 then c = C.orange end
-        lvgl.obj_set_style_local_text_color(ui.state, lvgl.LABEL_PART_MAIN,
-            lvgl.STATE_DEFAULT, lvgl.color_hex(c))
-    end
-
-    -- SoH (右上角: 文本变长后必须重新 align, 否则会被屏边裁掉)
-    if info.soh and info.soh > 0 then
-        lvgl.label_set_text(ui.soh, string.format("SoH %.1f%%", info.soh))
-        realignR(ui.soh, -8, 3)
-    end
-
-    -- 实时功率: 圆环内部大数字 + 底部功率条(本协议充电为正 → 充电绿/放电橙)
-    local w = info.power or 0
-    local wc = C.dim
-    local wtxt
-    if math.abs(w) > 5 then
-        lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 1500), lvgl.ANIM_ON)
-        if w > 0 then
-            wc = C.green
-            wtxt = string.format("充电 %dW", w)
-            lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC,
-                lvgl.STATE_DEFAULT, lvgl.color_hex(C.green))
-        else
-            wc = C.orange
-            wtxt = string.format("放电 %dW", -w)
-            lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC,
-                lvgl.STATE_DEFAULT, lvgl.color_hex(C.orange))
-        end
-    else
-        -- 静置/极小电流: 清掉上一次的 "放电 xxW", 别留旧读数
-        lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
-        wtxt = "0W"
-    end
-    lvgl.label_set_text(ui.pwr, wtxt)
-    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, 32)
-    lvgl.obj_set_style_local_text_color(ui.pwr, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(wc))
-
-    -- 行 1: 电压 / 电流 / 压差（约 150px, 居中不会触边）
-    local s = {}
-    if info.voltage then s[#s + 1] = string.format("%.2fV", info.voltage) end
-    if info.current then s[#s + 1] = string.format("%.2fA", info.current) end
-    if info.delta then s[#s + 1] = string.format("压差%dmV", info.delta) end
-    if #s > 0 then
-        lvgl.label_set_text(ui.info, table.concat(s, "   "))
-        realignC(ui.info, 188)
-        lvgl.obj_set_style_local_text_color(ui.info, lvgl.LABEL_PART_MAIN,
-            lvgl.STATE_DEFAULT, lvgl.color_hex(C.text))
-    end
-
-    -- 行 2: 串数 / 温度(全域 min/max + MOS) / 容量
-    local s2 = {}
-    if info.cell_count then s2[#s2 + 1] = string.format("%d串", info.cell_count) end
-    if info.temp_min and info.temp_max then
-        s2[#s2 + 1] = string.format("%.1f~%.1f", info.temp_min, info.temp_max)
-    end
-    if info.mos_temp then s2[#s2 + 1] = string.format("MOS:%.1f", info.mos_temp) end
-    if info.cap_full and info.cap_full > 0 then
-        s2[#s2 + 1] = string.format("%.1fAh", info.cap_full)
-    end
-    if #s2 > 0 then
-        lvgl.label_set_text(ui.temp, table.concat(s2, "  "))
-        realignC(ui.temp, 205)
-    end
-
-    -- 行 3 左: 循环次数
-    lvgl.label_set_text(ui.cyc,
-        info.cycles and string.format("循环%d", info.cycles) or "")
-end
-
--- 离线降级: 用广播快照(免连接)刷新 SoC/电压
-local function updateDashAdv(info)
-    lvgl.label_set_text(ui.state, "广播快照")
-    realignC(ui.state, 3)
-    lvgl.obj_set_style_local_text_color(ui.state, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
-    local soc = info.adv_soc
-    lvgl.arc_set_value(ui.arc, clamp(math.floor((soc or 0) + 0.5), 0, 100))
-    lvgl.label_set_text(ui.soc,
-        soc and string.format("%d", math.floor(soc + 0.5)) or "--")
-    lvgl.obj_align(ui.soc, ui.arc, lvgl.ALIGN_CENTER, 0, -14)
-    lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
-    lvgl.label_set_text(ui.pwr, "离线")
-    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, 32)
-    lvgl.obj_set_style_local_text_color(ui.pwr, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
-    lvgl.label_set_text(ui.info,
-        string.format("离线 %.2fV (广播)", info.adv_voltage or 0))
-    realignC(ui.info, 188)
-    lvgl.obj_set_style_local_text_color(ui.info, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
-    if info.sn then
-        lvgl.label_set_text(ui.temp, "SN " .. info.sn)
-        realignC(ui.temp, 205)
-    end
-    lvgl.label_set_text(ui.cyc, "")
-end
-
--- 断链时清空读数, 但保留广播兜底显示
-local function dashClear()
-    if not ui then return end
-    lvgl.arc_set_value(ui.arc, 0)
-    lvgl.label_set_text(ui.soc, "--")
-    lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
-    lvgl.label_set_text(ui.state, "")
-    lvgl.label_set_text(ui.info, "离线")
-    realignC(ui.info, 188)
-    lvgl.obj_set_style_local_text_color(ui.info, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
-    lvgl.label_set_text(ui.temp, "")
-    lvgl.label_set_text(ui.cyc, "")
-    lvgl.label_set_text(ui.pwr, "--")
-    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, 32)
-    lvgl.obj_set_style_local_text_color(ui.pwr, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
-end]]
-
-------------------------------------------------------------
+-----------------------------------------------------------
 -- bydble 事件注册
 ------------------------------------------------------------
 sys.taskInit(function()
@@ -322,18 +162,17 @@ sys.taskInit(function()
             if fresh then
                 lastTick = info.time
             end
-            if screen == "dash" then
-                if info.voltage then
-                    if fresh then
-                        updateDash(info)
-                    end
-                elseif info.adv_voltage then
-                    -- 离线兜底: 广播快照变化时才重绘
-                    local key = tostring(info.adv_voltage) .. "/" .. tostring(info.adv_soc)
-                    if key ~= lastAdv then
-                        lastAdv = key
-                        updateDashAdv(info)
-                    end
+            if info.voltage then
+                -- 在线: 只在快照 tick 变化时重绘(100ms 采样, 400ms 数据)
+                if fresh then
+                    updateDash(info)
+                end
+            elseif info.adv_voltage then
+                -- 离线兜底: 广播快照变化时才重绘
+                local key = tostring(info.adv_voltage) .. "/" .. tostring(info.adv_soc)
+                if key ~= lastAdv then
+                    lastAdv = key
+                    updateDashAdv(info)
                 end
             end
             logTick = logTick + 1
