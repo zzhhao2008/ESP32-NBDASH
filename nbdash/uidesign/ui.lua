@@ -1,0 +1,813 @@
+------------------------------------------------------------
+-- nbdash 仪表盘 UI (320x240, LVGL 7.4)
+-- 视觉语言与 bydble/uidesign 一致: 左侧大环 + 右侧指标磁贴
+--   顶栏  左: 连接状态          右: 档位(数字, 0 档显示 A; 锁车显示 P)
+--   左侧  168px 速度环(240°, 开口朝下, 有底槽) + 56px JBM56 车速
+--         + km/h + 环内下方行驶状态; 环下 功率条 + 功率文本
+--   右侧  续航(+里程) / 电压 两枚磁贴 + 电量主视觉(56px % + 电量条 + 骑行时长)
+--
+-- 动效(取自 pmodeui / uidev):
+--   ① 环内粒子: canvas 粒子从车速数字后方四散, 密度/速度/亮度随车速(uidev)
+--   ② 数值平滑: 车速/功率/电量逐帧指数缓动, 30fps 循环驱动(uidev)
+--   ③ 高速红字闪烁 3.5Hz + 环色分级(uidev)
+--   ④ 整屏滑入 + 淡入入场, 用常驻 lv_anim 模板(pmodeui, 避免 registry 泄漏)
+--
+-- 暴露给 main.lua: buildUI / updateDash / dashClear / dashShow / setSta / uiTick
+------------------------------------------------------------
+ui = ui or {}
+ui.elems = {}   -- 兼容 main.lua 的 setVisible(ui.elems, ...)
+
+------------------------------------------------------------
+-- 配色 / 字体
+------------------------------------------------------------
+local C = {
+    bg = 0x0b1015,
+    panel = 0x151e27,
+    track = 0x1e2a35,
+    text = 0xe8f1f6,
+    dim = 0x74848f,
+    accent = 0x00c896,
+    amber = 0xf5a623,
+    green = 0x36c26e, -- 驱动功率
+    orange = 0xff9f43, -- 动能回收
+    red = 0xe0555a,
+    stale = 0x3c4a57, -- 离线/锁车时的环
+    spark = 0xc6f5e6, -- 粒子
+    sparkBoost = 0xff4bd8 -- 粒子: 加速中或功率 > 2000W 时转紫红
+}
+
+local F = {
+    z12 = lvgl.font_get("opposans_m_12"),
+    z16 = lvgl.font_get("opposans_m_16"),
+    z22 = lvgl.font_get("opposans_m_22")
+}
+F.jbm56 = lvgl.font_load("/luadb/JBM56.bin") or F.z22
+
+------------------------------------------------------------
+-- 尺寸常量(集中在此便于微调)
+------------------------------------------------------------
+local RING_X, RING_Y, RING_SZ, RING_W = 6, 24, 168, 12
+local SPD_DY = -12 -- 大号车速相对环心的纵向偏移
+local UNIT_DY = 12 -- "km/h" 相对车速中线的纵向偏移
+local STATE_DY = 29 -- 行驶状态相对环心的纵向偏移
+local PBAR_X, PBAR_Y, PBAR_W, PBAR_H = 30, 190, 120, 6
+local PWR_DY = 104 -- 功率文本相对环心的纵向偏移
+local TILE_X, TILE_W = 186, 128
+local T_R_Y, T_V_Y, T_B_Y = 20, 70, 120 -- 续航/电压/电量 磁贴顶部 y
+local T_H, T_B_H = 46, 108
+local CAP_X, CAP_Y = 10, 6
+local VAL_X, VAL_Y = 10, 20
+
+local SPEED_MAX = 80 -- 环量程 km/h(超出按满环画)
+local BLINK_SPEED = 62 -- 超过该车速: 数字红色闪烁(3.5Hz)
+local ACCEL_BOOST = 1.0 -- 加速度阈值 km/h/s: 超过即视为加速(粒子转紫红)
+local POWER_BOOST = 2000 -- 功率阈值 W: 超过则粒子转紫红
+local BLINK_HZ = 3.5
+local POWER_MAX = 3000 -- 功率条量程 W
+
+------------------------------------------------------------
+-- 粒子层(环内 176x176, 比全屏省 CPU)
+------------------------------------------------------------
+local FX_W, FX_H, FX_X, FX_Y = 176, 176, 2, 20
+local FX_CX, FX_CY = RING_X + RING_SZ / 2 - FX_X, RING_Y + RING_SZ / 2 - FX_Y
+
+local P = {
+    spawnMin = 8, spawnMax = 44, -- 每秒生成数(随车速)
+    vMin = 40, vMax = 200, -- 初速 px/s
+    max = 34, -- 并发上限
+    lifeMin = 0.42, lifeMax = 0.88,
+    r0Min = 15, r0Max = 27, -- 出生半径(避开数字正中)
+    acc = 0.9, -- 向外加速
+    t1 = 0.030, t2 = 0.090, -- 拖尾头段/尾段回溯时间
+    aMin = 150, aMax = 255,
+    edge = 26 -- 距画布边缘淡出宽度
+}
+
+------------------------------------------------------------
+-- 基础辅助
+------------------------------------------------------------
+local host = lvgl.scr_act() -- 控件父对象(建好 cont 后切换为 cont)
+
+local function setColor(o, c)
+    lvgl.obj_set_style_local_text_color(o, lvgl.LABEL_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(c))
+end
+
+local function setFont(o, f)
+    lvgl.obj_set_style_local_text_font(o, lvgl.LABEL_PART_MAIN, lvgl.STATE_DEFAULT, f)
+end
+
+local function clamp(v, lo, hi)
+    if v < lo then
+        return lo
+    elseif v > hi then
+        return hi
+    end
+    return v
+end
+
+-- 磁贴标题(12px 说明文字)
+local function mkCap(tile, txt)
+    local o = lvgl.label_create(host, nil)
+    lvgl.label_set_text(o, txt)
+    setFont(o, F.z12)
+    setColor(o, C.dim)
+    lvgl.obj_align(o, tile, lvgl.ALIGN_IN_TOP_LEFT, CAP_X, CAP_Y)
+    return o
+end
+
+-- 磁贴数值(22px, 左对齐; 变长不影响排版)
+local function mkVal(tile, txt, color)
+    local o = lvgl.label_create(host, nil)
+    lvgl.label_set_text(o, txt)
+    setFont(o, F.z22)
+    setColor(o, color)
+    lvgl.obj_align(o, tile, lvgl.ALIGN_IN_TOP_LEFT, VAL_X, VAL_Y)
+    return o
+end
+
+-- 磁贴右上角小字(12px, 右对齐; 文本变长后必须重新 align)
+local function mkSub(tile, txt)
+    local o = lvgl.label_create(host, nil)
+    lvgl.label_set_text(o, txt)
+    setFont(o, F.z12)
+    setColor(o, C.dim)
+    lvgl.obj_align(o, tile, lvgl.ALIGN_IN_TOP_RIGHT, -CAP_X, CAP_Y)
+    return o
+end
+
+local function realignSub(o, tile)
+    lvgl.obj_align(o, tile, lvgl.ALIGN_IN_TOP_RIGHT, -CAP_X, CAP_Y)
+end
+
+-- 圆角磁贴(纯背景面板)
+local function mkTile(x, y, w, h)
+    local o = lvgl.obj_create(host, nil)
+    lvgl.obj_set_size(o, w, h)
+    lvgl.obj_set_pos(o, x, y)
+    lvgl.obj_set_style_local_radius(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 12)
+    lvgl.obj_set_style_local_bg_color(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.panel))
+    lvgl.obj_set_style_local_border_width(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_pad_all(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    return o
+end
+
+-- 240° 环(150 -> 30, 开口朝下)的一个弧对象
+local function mkArc(value, color)
+    local a = lvgl.arc_create(host, nil)
+    lvgl.obj_set_size(a, RING_SZ, RING_SZ)
+    lvgl.obj_set_pos(a, RING_X, RING_Y)
+    lvgl.arc_set_bg_angles(a, 150, 30)
+    lvgl.arc_set_range(a, 0, 100)
+    lvgl.arc_set_value(a, value)
+    lvgl.obj_set_style_local_bg_opa(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
+    lvgl.obj_set_style_local_border_width(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_line_width(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, RING_W)
+    lvgl.obj_set_style_local_line_width(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, RING_W)
+    lvgl.obj_set_style_local_line_color(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(color))
+    lvgl.obj_set_style_local_line_rounded(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, true)
+    return a
+end
+
+------------------------------------------------------------
+-- 分级配色
+------------------------------------------------------------
+local function speedColor(v)
+    if v >= BLINK_SPEED then
+        return C.red
+    elseif v >= 45 then
+        return C.amber
+    end
+    return C.accent
+end
+
+local function batteryColor(v)
+    if v < 20 then
+        return C.red
+    elseif v < 40 then
+        return C.amber
+    end
+    return C.accent
+end
+
+local function fmtTime(sec)
+    sec = math.floor(sec or 0)
+    local m = math.floor(sec / 60)
+    local h = math.floor(m / 60)
+    if h > 0 then
+        return string.format("%dh%02dm", h, m % 60)
+    end
+    return string.format("%dm", m)
+end
+
+------------------------------------------------------------
+-- 运行期状态(目标值由 updateDash 写, 显示值由 uiTick 缓动)
+------------------------------------------------------------
+local g = {
+    on = false, -- 仪表盘可见
+    stale = false,
+    prevSpd = 0, accel = 0, boost = false, -- 加速判定(粒子紫红)
+    batValid = false, -- 组件是否给过电量 -- 断链/离线: 读数已清空, 跳过缓动重绘
+    spd = 0, spdT = 0,
+    pw = 0, pwT = 0,
+    bat = 0, batT = 0,
+    blinkT = 0, blinkOn = true,
+    locked = false,
+    lastSpdTxt = "", lastSpdColor = -1,
+    lastArcV = -1, lastArcHide = nil, lastArcColor = -1,
+    lastBarV = -1, lastPwrColor = -1,
+    lastBatBarV = -1, lastBatColor = -1,
+    lastPwrTxt = "",
+    lastBatTxt = "",
+    fxOn = false,
+    fxAcc = 0
+}
+
+local parts = {}
+
+-- 读数清空后必须复位"上次渲染"缓存, 否则同值文本不会重写, 界面上会停在 "--"
+local function resetCache()
+    g.lastSpdTxt, g.lastSpdColor = "", -1
+    g.lastArcV, g.lastArcHide, g.lastArcColor = -1, nil, -1
+    g.lastBarV, g.lastPwrColor = -1, -1
+    g.lastBatBarV, g.lastBatColor = -1, -1
+    g.lastPwrTxt = ""
+end
+
+------------------------------------------------------------
+-- 粒子: 绘制 / 生成 / 推进
+------------------------------------------------------------
+local CF_TRUE_COLOR = 4
+local pts = { { 0, 0 }, { 0, 0 } }
+-- draw_line_dsc_t 内存未清零, 所有字段必须显式赋值
+local dsc = lvgl.draw_line_dsc_t()
+dsc.dash_width = 0
+dsc.dash_gap = 0
+dsc.blend_mode = 0
+dsc.round_start = 0
+dsc.round_end = 0
+dsc.raw_end = 0
+local COL_SPARK = lvgl.color_hex(C.spark) -- 运行中会按 boost 切换
+
+local function drawLine(cv, x1, y1, x2, y2, w, opa)
+    local wi = math.floor(w + 0.5)
+    if wi < 1 then
+        wi = 1
+    end
+    local op = math.floor(opa + 0.5)
+    if op < 6 then
+        return
+    end
+    if op > 255 then
+        op = 255
+    end
+    pts[1][1] = math.floor(x1 + 0.5)
+    pts[1][2] = math.floor(y1 + 0.5)
+    pts[2][1] = math.floor(x2 + 0.5)
+    pts[2][2] = math.floor(y2 + 0.5)
+    dsc.color = COL_SPARK
+    dsc.width = wi
+    dsc.opa = op
+    lvgl.canvas_draw_line(cv, pts, 2, dsc)
+end
+
+local function edgeFade(x, y)
+    local f = 1
+    if x < P.edge then
+        f = x / P.edge
+    end
+    if x > FX_W - P.edge then
+        local t = (FX_W - x) / P.edge
+        if t < f then
+            f = t
+        end
+    end
+    if y < P.edge then
+        local t = y / P.edge
+        if t < f then
+            f = t
+        end
+    end
+    if y > FX_H - P.edge then
+        local t = (FX_H - y) / P.edge
+        if t < f then
+            f = t
+        end
+    end
+    if f < 0 then
+        f = 0
+    end
+    return f
+end
+
+local function spawnParticle(k)
+    local ang = math.random() * 6.2831853
+    local ca, sa = math.cos(ang), math.sin(ang)
+    local sp = (P.vMin + (P.vMax - P.vMin) * k) * (0.65 + 0.70 * math.random())
+    local r0 = P.r0Min + (P.r0Max - P.r0Min) * math.random()
+    parts[#parts + 1] = {
+        x = FX_CX + ca * r0,
+        y = FX_CY + sa * r0,
+        vx = ca * sp,
+        vy = sa * sp,
+        age = 0,
+        life = P.lifeMin + (P.lifeMax - P.lifeMin) * math.random(),
+        a0 = (P.aMin + (P.aMax - P.aMin) * math.random()) * (0.55 + 0.45 * k),
+        w = (math.random() < 0.30) and 3 or 2
+    }
+end
+
+local function stepParticles(dt, k)
+    g.fxAcc = g.fxAcc + (P.spawnMin + (P.spawnMax - P.spawnMin) * k) * dt
+    while g.fxAcc >= 1 do
+        g.fxAcc = g.fxAcc - 1
+        if #parts < P.max then
+            spawnParticle(k)
+        end
+    end
+    for i = #parts, 1, -1 do
+        local p = parts[i]
+        p.age = p.age + dt
+        if p.age >= p.life then
+            table.remove(parts, i)
+        else
+            local acc = 1 + P.acc * dt
+            p.vx = p.vx * acc
+            p.vy = p.vy * acc
+            p.x = p.x + p.vx * dt
+            p.y = p.y + p.vy * dt
+            if p.x < -8 or p.x > FX_W + 8 or p.y < -8 or p.y > FX_H + 8 then
+                table.remove(parts, i)
+            end
+        end
+    end
+end
+
+local function drawParticles(cv)
+    for i = 1, #parts do
+        local p = parts[i]
+        local fade = clamp(p.age / 0.05, 0, 1)
+            * clamp((p.life - p.age) / (p.life * 0.4), 0, 1)
+            * edgeFade(p.x, p.y)
+        local a = p.a0 * fade
+        if a > 8 then
+            local tf = clamp(p.age / P.t2, 0, 1)
+            local hf = clamp(p.age / P.t1, 0, 1)
+            local xt = p.x - p.vx * P.t2 * tf
+            local yt = p.y - p.vy * P.t2 * tf
+            local xh = p.x - p.vx * P.t1 * hf
+            local yh = p.y - p.vy * P.t1 * hf
+            if a > 70 then
+                drawLine(cv, xt, yt, xh, yh, 1, a * 0.32) -- 尾段: 淡
+            end
+            drawLine(cv, xh, yh, p.x, p.y, p.w, a) -- 头段: 亮
+        end
+    end
+end
+
+------------------------------------------------------------
+-- 入场动画: 常驻 lv_anim 模板(pmodeui 写法)
+--   * 同一对象同时只能有一段 Lua 动画(exec_cb 共用同一个 C 入口)
+--   * 模板 + 回调只建一次, 反复复用, 不再往 registry 里加闭包
+------------------------------------------------------------
+local function mkSlider(obj)
+    local tpl = lvgl.anim_create()
+    local st = { x0 = 0, x1 = 0 }
+    lvgl.anim_set_var(tpl, obj)
+    lvgl.anim_set_exec_cb(tpl, function(_, v)
+        local t = v / 1000
+        lvgl.obj_set_pos(obj, math.floor(st.x0 + (st.x1 - st.x0) * t + 0.5), 0)
+        lvgl.obj_set_style_local_opa_scale(obj, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT,
+            math.floor(255 * t + 0.5))
+    end)
+    return function(from, to, ms)
+        st.x0, st.x1 = from, to
+        lvgl.obj_set_pos(obj, from, 0)
+        lvgl.obj_set_style_local_opa_scale(obj, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+        lvgl.anim_set_values(tpl, 0, 1000)
+        lvgl.anim_set_time(tpl, ms or 520)
+        lvgl.anim_set_path_str(tpl, "ease_out")
+        lvgl.anim_start(tpl)
+    end
+end
+
+------------------------------------------------------------
+-- build: 创建全部组件
+------------------------------------------------------------
+function buildUI()
+    ui.elems = ui.elems or {}
+    lvgl.obj_set_style_local_bg_color(host, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.bg))
+
+    -- 仪表盘根容器: 入场动画整体平移 + 淡入(opaque → 子控件一起变)
+    local cont = lvgl.cont_create(host, nil)
+    lvgl.obj_set_size(cont, 320, 240)
+    lvgl.obj_set_pos(cont, 0, 0)
+    lvgl.obj_set_style_local_pad_all(cont, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_radius(cont, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_bg_opa(cont, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
+    lvgl.obj_set_style_local_border_width(cont, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    host = cont -- 后续所有控件都挂到容器里
+    ui.cont = cont
+    ui.contSlide = mkSlider(cont)
+    ui.elems[1] = cont
+
+    -- 顶栏: 左连接状态 / 右档位
+    ui.sta = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.sta, "")
+    setFont(ui.sta, F.z12)
+    setColor(ui.sta, C.dim)
+    lvgl.obj_align(ui.sta, nil, lvgl.ALIGN_IN_TOP_LEFT, 7, 2)
+
+    ui.gear = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.gear, "")
+    setFont(ui.gear, F.z16)
+    setColor(ui.gear, C.text)
+    lvgl.obj_align(ui.gear, nil, lvgl.ALIGN_IN_TOP_RIGHT, -8, 0)
+
+    -- 粒子层: 整块 canvas 压在最底, 画在速度数字后面
+    local buf = zbuff.create({ FX_W, FX_H, 16 }, 0, zbuff.HEAP_AUTO)
+    if buf then
+        local cv = lvgl.canvas_create(host, nil)
+        lvgl.canvas_set_buffer(cv, buf, FX_W, FX_H, CF_TRUE_COLOR)
+        lvgl.obj_set_pos(cv, FX_X, FX_Y)
+        ui.buf, ui.cv, g.fxOn = buf, cv, true
+    else
+        log.error("nbdash", "粒子 canvas 内存申请失败, 关闭粒子特效")
+    end
+
+    -- 速度环: 底槽 + 指示弧
+    ui.trk = mkArc(100, C.track)
+    ui.arc = mkArc(0, C.accent)
+
+    -- 环内: 大号车速 + km/h + 行驶状态
+    ui.spd = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.spd, "--")
+    setFont(ui.spd, F.jbm56)
+    setColor(ui.spd, C.text)
+    lvgl.obj_align(ui.spd, ui.arc, lvgl.ALIGN_CENTER, 0, SPD_DY)
+
+    ui.unit = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.unit, "km/h")
+    setFont(ui.unit, F.z16)
+    setColor(ui.unit, C.dim)
+    lvgl.obj_align(ui.unit, ui.spd, lvgl.ALIGN_OUT_RIGHT_MID, 2, UNIT_DY)
+
+    ui.state = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.state, "")
+    setFont(ui.state, F.z16)
+    setColor(ui.state, C.dim)
+    lvgl.obj_align(ui.state, ui.arc, lvgl.ALIGN_CENTER, 0, STATE_DY)
+
+    -- 环下: 功率条 + 功率文本
+    local pbar = lvgl.bar_create(host, nil)
+    lvgl.obj_set_size(pbar, PBAR_W, PBAR_H)
+    lvgl.obj_set_pos(pbar, PBAR_X, PBAR_Y)
+    lvgl.bar_set_range(pbar, 0, POWER_MAX)
+    lvgl.bar_set_value(pbar, 0, lvgl.ANIM_OFF)
+    lvgl.obj_set_style_local_bg_color(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
+    lvgl.obj_set_style_local_radius(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 3)
+    lvgl.obj_set_style_local_border_width(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_pad_all(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_radius(pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, 3)
+    lvgl.obj_set_style_local_bg_color(pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
+    ui.pbar = pbar
+
+    ui.pwr = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.pwr, "--")
+    setFont(ui.pwr, F.z22)
+    setColor(ui.pwr, C.dim)
+    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, PWR_DY)
+
+    -- 右侧磁贴: 骑行(时长 + 里程) / 电压(+电流) / 电量(+续航)
+    local tr = mkTile(TILE_X, T_R_Y, TILE_W, T_H)
+    ui.tr = tr
+    mkCap(tr, "骑行")
+    ui.vTrip = mkSub(tr, "")
+    ui.vTime = mkVal(tr, "--", C.text)
+
+    local tv = mkTile(TILE_X, T_V_Y, TILE_W, T_H)
+    ui.tv = tv
+    mkCap(tv, "电压")
+    ui.vCur = mkSub(tv, "")
+    ui.vVolt = mkVal(tv, "--", C.text)
+
+    local tb = mkTile(TILE_X, T_B_Y, TILE_W, T_B_H)
+    ui.tb = tb
+    mkCap(tb, "电量")
+    ui.vRange = mkSub(tb, "")
+    ui.vBat = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.vBat, "--")
+    setFont(ui.vBat, F.jbm56)
+    setColor(ui.vBat, C.text)
+    lvgl.obj_align(ui.vBat, tb, lvgl.ALIGN_IN_TOP_LEFT, 9, 30)
+    ui.vBatUnit = lvgl.label_create(host, nil)
+    lvgl.label_set_text(ui.vBatUnit, "%")
+    setFont(ui.vBatUnit, F.z16)
+    setColor(ui.vBatUnit, C.dim)
+    lvgl.obj_align(ui.vBatUnit, ui.vBat, lvgl.ALIGN_OUT_RIGHT_MID, 2, 14)
+
+    local bbar = lvgl.bar_create(host, nil)
+    lvgl.obj_set_size(bbar, 108, 6)
+    lvgl.bar_set_range(bbar, 0, 100)
+    lvgl.bar_set_value(bbar, 0, lvgl.ANIM_OFF)
+    lvgl.obj_align(bbar, tb, lvgl.ALIGN_IN_TOP_LEFT, 10, 100)
+    lvgl.obj_set_style_local_bg_color(bbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
+    lvgl.obj_set_style_local_radius(bbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 3)
+    lvgl.obj_set_style_local_border_width(bbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_pad_all(bbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_radius(bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, 3)
+    lvgl.obj_set_style_local_bg_color(bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.accent))
+    ui.bbar = bbar
+
+    g.on = true
+    return ui
+end
+
+------------------------------------------------------------
+-- 顶栏连接状态
+------------------------------------------------------------
+function setSta(txt, color)
+    if ui.sta == nil then
+        return
+    end
+    lvgl.label_set_text(ui.sta, "· " .. tostring(txt or ""))
+    local c = color
+    if c == nil then
+        c = (txt == "在线") and C.green or C.dim
+    end
+    setColor(ui.sta, c)
+    lvgl.obj_align(ui.sta, nil, lvgl.ALIGN_IN_TOP_LEFT, 7, 2)
+end
+
+------------------------------------------------------------
+-- 仪表盘显隐 + 入场动画
+------------------------------------------------------------
+function dashShow(on)
+    if ui.cont == nil then
+        return
+    end
+    local was = g.on
+    g.on = on and true or false
+    lvgl.obj_set_hidden(ui.cont, not g.on)
+    if g.on then
+        if g.fxOn then
+            ui.buf:clear(0)
+        end
+        parts = {}
+        g.fxAcc = 0
+        if not was then
+            ui.contSlide(56, 0, 520) -- 从右侧滑入 + 淡入
+        end
+    end
+end
+
+------------------------------------------------------------
+-- update: 写目标值(真正的绘制在 uiTick 里逐帧缓动)
+------------------------------------------------------------
+function updateDash(info)
+    g.stale = false
+    g.spdT = clamp(info.speed or 0, 0, 999)
+    g.pwT = info.power or 0
+    if info.battery ~= nil then
+        g.batT = clamp(info.battery, 0, 100)
+        g.batValid = true
+    else
+        g.batValid = false
+    end
+    g.locked = info.locked and true or false
+
+    -- 档位: 直接显示数字(0 档 = A); 锁车(= P 档) 显示 P
+    local gearTxt
+    if g.locked then
+        gearTxt = "P"
+    elseif info.gear ~= nil then
+        gearTxt = (info.gear == 0) and "A" or tostring(info.gear)
+    else
+        gearTxt = "—"
+    end
+    lvgl.label_set_text(ui.gear, gearTxt)
+    setColor(ui.gear, g.locked and C.amber or C.text)
+    lvgl.obj_align(ui.gear, nil, lvgl.ALIGN_IN_TOP_RIGHT, -8, 0)
+
+    -- 环内状态
+    local stTxt, stColor
+    if g.locked then
+        stTxt, stColor = "已锁车", C.amber
+    elseif g.spdT > 1 then
+        stTxt, stColor = "行驶中", C.accent
+    else
+        stTxt, stColor = "待机", C.dim
+    end
+    lvgl.label_set_text(ui.state, stTxt)
+    setColor(ui.state, stColor)
+    lvgl.obj_align(ui.state, ui.arc, lvgl.ALIGN_CENTER, 0, STATE_DY)
+
+    -- 骑行: 时长(大) + 里程(右上)
+    lvgl.label_set_text(ui.vTime, info.trip_time and fmtTime(info.trip_time) or "--")
+    setColor(ui.vTime, info.trip_time and C.text or C.dim)
+    lvgl.label_set_text(ui.vTrip, info.trip and string.format("里程 %.1fkm", info.trip) or "")
+    realignSub(ui.vTrip, ui.tr)
+
+    -- 电压(大) + 电流(右上); 组件没给 current 时用 P/V 反推
+    lvgl.label_set_text(ui.vVolt, info.voltage and string.format("%.1fV", info.voltage) or "--")
+    setColor(ui.vVolt, info.voltage and C.text or C.dim)
+    local cur = info.current
+    if cur == nil and info.power and info.voltage and info.voltage > 1 then
+        cur = info.power / info.voltage
+    end
+    lvgl.label_set_text(ui.vCur, cur and string.format("%.1fA", cur) or "")
+    local ccol = C.dim
+    if cur and cur > 0.5 then
+        ccol = C.green
+    elseif cur and cur < -0.5 then
+        ccol = C.orange
+    end
+    setColor(ui.vCur, ccol)
+    realignSub(ui.vCur, ui.tv)
+
+    -- 电量磁贴右上: 续航
+    lvgl.label_set_text(ui.vRange, info.range and string.format("续航 %.1fkm", info.range) or "")
+    setColor(ui.vRange, C.dim)
+    realignSub(ui.vRange, ui.tb)
+end
+
+------------------------------------------------------------
+-- 断链清空读数, 保留骨架
+------------------------------------------------------------
+function dashClear(msg)
+    if ui.arc == nil then
+        return
+    end
+    g.stale = true
+    g.spdT, g.spd, g.pwT, g.pw = 0, 0, 0, 0
+    g.prevSpd, g.accel, g.boost = 0, 0, false
+    g.locked = false
+    g.blinkT = 0
+    resetCache()
+    lvgl.arc_set_value(ui.arc, 0)
+    lvgl.obj_set_hidden(ui.arc, true)
+    lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
+    lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
+    lvgl.label_set_text(ui.spd, "--")
+    setColor(ui.spd, C.dim)
+    lvgl.obj_align(ui.spd, ui.arc, lvgl.ALIGN_CENTER, 0, SPD_DY)
+    lvgl.obj_align(ui.unit, ui.spd, lvgl.ALIGN_OUT_RIGHT_MID, 2, UNIT_DY)
+    lvgl.label_set_text(ui.pwr, "--")
+    setColor(ui.pwr, C.dim)
+    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, PWR_DY)
+    lvgl.label_set_text(ui.state, msg or "离线")
+    setColor(ui.state, C.dim)
+    lvgl.obj_align(ui.state, ui.arc, lvgl.ALIGN_CENTER, 0, STATE_DY)
+    lvgl.label_set_text(ui.gear, "—")
+    setColor(ui.gear, C.dim)
+    lvgl.obj_align(ui.gear, nil, lvgl.ALIGN_IN_TOP_RIGHT, -8, 0)
+    lvgl.label_set_text(ui.vTime, "--")
+    setColor(ui.vTime, C.dim)
+    lvgl.label_set_text(ui.vTrip, "")
+    realignSub(ui.vTrip, ui.tr)
+    lvgl.label_set_text(ui.vVolt, "--")
+    setColor(ui.vVolt, C.dim)
+    lvgl.label_set_text(ui.vCur, "")
+    realignSub(ui.vCur, ui.tv)
+    lvgl.label_set_text(ui.vRange, "")
+    realignSub(ui.vRange, ui.tb)
+    g.bat, g.batT, g.batValid = 0, 0, false
+    lvgl.label_set_text(ui.vBat, "--")
+    setColor(ui.vBat, C.dim)
+    lvgl.obj_align(ui.vBat, ui.tb, lvgl.ALIGN_IN_TOP_LEFT, 9, 30)
+    lvgl.obj_set_hidden(ui.vBatUnit, true)
+    lvgl.bar_set_value(ui.bbar, 0, lvgl.ANIM_OFF)
+    lvgl.obj_set_style_local_bg_color(ui.bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
+    g.lastBatBarV, g.lastBatColor = -1, -1
+end
+
+------------------------------------------------------------
+-- 每帧: 平滑 + 环 + 功率 + 电量 + 粒子 + 闪烁
+------------------------------------------------------------
+function uiTick(dt)
+    if ui.arc == nil or not g.on or g.stale then
+        return
+    end
+
+    -- 指数缓动(帧率无关): 车速快 / 功率中 / 电量慢
+    g.spd = g.spd + (g.spdT - g.spd) * (1 - math.exp(-dt * 11))
+    g.pw = g.pw + (g.pwT - g.pw) * (1 - math.exp(-dt * 7))
+    g.bat = g.bat + (g.batT - g.bat) * (1 - math.exp(-dt * 3))
+
+    -- 速度环: 指针位置 + 分级颜色(0 时隐藏指示弧, 免得留一个圆点)
+    local v = math.floor(g.spd + 0.5)
+    local k = clamp(g.spd / SPEED_MAX, 0, 1)
+    local av = math.floor(k * 100 + 0.5)
+    if av ~= g.lastArcV then
+        lvgl.arc_set_value(ui.arc, av)
+        g.lastArcV = av
+    end
+    local hideArc = k < 0.005
+    if hideArc ~= g.lastArcHide then
+        lvgl.obj_set_hidden(ui.arc, hideArc)
+        g.lastArcHide = hideArc
+    end
+    local ac = g.locked and C.stale or speedColor(g.spd)
+    if ac ~= g.lastArcColor then
+        lvgl.obj_set_style_local_line_color(ui.arc, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+            lvgl.color_hex(ac))
+        g.lastArcColor = ac
+    end
+
+    -- 车速数字: 高速红/白 3.5Hz 闪烁
+    local txt = string.format("%d", v)
+    if txt ~= g.lastSpdTxt then
+        lvgl.label_set_text(ui.spd, txt)
+        lvgl.obj_align(ui.spd, ui.arc, lvgl.ALIGN_CENTER, 0, SPD_DY)
+        lvgl.obj_align(ui.unit, ui.spd, lvgl.ALIGN_OUT_RIGHT_MID, 2, UNIT_DY)
+        g.lastSpdTxt = txt
+    end
+    local c
+    if g.locked then
+        c = C.dim
+        g.blinkT = 0
+    elseif g.spd >= BLINK_SPEED then
+        g.blinkT = g.blinkT + dt
+        c = (math.floor(g.blinkT * BLINK_HZ * 2) % 2 == 0) and C.red or C.text
+    else
+        g.blinkT = 0
+        c = C.text
+    end
+    if c ~= g.lastSpdColor then
+        setColor(ui.spd, c)
+        g.lastSpdColor = c
+    end
+
+    -- 功率条 + 功率文本
+    local w = math.floor(g.pw + 0.5)
+    local wc, wtxt = C.dim, "0 W"
+    if w > 5 then
+        wc, wtxt = C.green, string.format("%d W", w)
+    elseif w < -5 then
+        wc, wtxt = C.orange, string.format("回收 %d W", -w)
+    end
+    local bv = clamp(math.abs(w), 0, POWER_MAX)
+    if bv ~= g.lastBarV then
+        lvgl.bar_set_value(ui.pbar, bv, lvgl.ANIM_OFF)
+        g.lastBarV = bv
+    end
+    if wc ~= g.lastPwrColor then
+        lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT,
+            lvgl.color_hex(wc))
+        setColor(ui.pwr, wc)
+        g.lastPwrColor = wc
+    end
+    if wtxt ~= g.lastPwrTxt then
+        lvgl.label_set_text(ui.pwr, wtxt)
+        lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, PWR_DY)
+        g.lastPwrTxt = wtxt
+    end
+    -- 电量: 大数字 + 电量条(数据缺失时显示 "--" 而不是 0%)
+    local bt = math.floor(g.bat + 0.5)
+    local btxt = g.batValid and string.format("%d", bt) or "--"
+    if btxt ~= g.lastBatTxt then
+        lvgl.label_set_text(ui.vBat, btxt)
+        lvgl.obj_align(ui.vBat, ui.tb, lvgl.ALIGN_IN_TOP_LEFT, 9, 30)
+        lvgl.obj_align(ui.vBatUnit, ui.vBat, lvgl.ALIGN_OUT_RIGHT_MID, 2, 14)
+        lvgl.obj_set_hidden(ui.vBatUnit, not g.batValid)
+        g.lastBatTxt = btxt
+    end
+    local bv = g.batValid and clamp(bt, 0, 100) or 0
+    if bv ~= g.lastBatBarV then
+        lvgl.bar_set_value(ui.bbar, bv, lvgl.ANIM_OFF)
+        g.lastBatBarV = bv
+    end
+    local bc = g.batValid and batteryColor(bt) or C.dim
+    if bc ~= g.lastBatColor then
+        lvgl.obj_set_style_local_bg_color(ui.bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT,
+            lvgl.color_hex(bc))
+        setColor(ui.vBat, (not g.batValid) and C.dim or ((bt < 20) and C.red or C.text))
+        g.lastBatColor = bc
+    end
+
+    -- 加速判定(车速平滑后求导) / 大功率: 粒子转紫红
+    local dv = g.spd - g.prevSpd
+    g.prevSpd = g.spd
+    local acc = (dt > 0) and (dv / dt) or 0
+    g.accel = g.accel + (acc - g.accel) * (1 - math.exp(-dt * 5))
+    local boost = (g.accel > ACCEL_BOOST) or (g.pwT > POWER_BOOST)
+    if boost ~= g.lastBoost then
+        g.boost = boost
+        g.lastBoost = boost
+        COL_SPARK = lvgl.color_hex(boost and C.sparkBoost or C.spark)
+    end
+
+    -- 粒子层
+    if g.fxOn then
+        local pk = clamp(g.spd / 70, 0, 1)
+        if pk > 0.02 or #parts > 0 then
+            stepParticles(dt, pk)
+            ui.buf:clear(0)
+            drawParticles(ui.cv)
+        end
+    end
+end
+
+------------------------------------------------------------
+-- 创建界面(require 时即执行)
+------------------------------------------------------------
+buildUI()

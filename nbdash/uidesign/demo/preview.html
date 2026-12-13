@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>九号车机仪表盘 · UI 预览 (320x240)</title>
+<style>
+  :root {
+    --bg: #0b1015;
+    --panel: #151e27;
+    --track: #1e2a35;
+    --text: #e8f1f6;
+    --dim: #74848f;
+    --accent: #00c896;
+    --amber: #f5a623;
+    --green: #36c26e;
+    --orange: #ff9f43;
+    --red: #e0555a;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #05080b; color: var(--text);
+    font-family: "OPPO Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px;
+  }
+  .num { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+  #lcd { transform-origin: top left; border-radius: 6px;
+         box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 18px 50px rgba(0,0,0,.6); }
+  #screen { position: relative; width: 320px; height: 240px; overflow: hidden; background: var(--bg); }
+
+  /* 入场动画: 整体从右侧滑入 + 淡入 */
+  #stage { position: absolute; inset: 0; opacity: 1; transform: none; }
+  #stage.enter { animation: enter .55s cubic-bezier(.22,.85,.3,1) both; }
+  @keyframes enter { from { opacity: 0; transform: translateX(56px); } }
+
+  /* 顶栏 */
+  .sta { position: absolute; left: 7px; top: 2px; font-size: 12px; line-height: 16px; color: var(--dim); }
+  .gear { position: absolute; right: 8px; top: 0px; font-size: 16px; line-height: 20px; color: var(--text); }
+
+  /* 粒子层(圆环区域内) */
+  #fx { position: absolute; left: 2px; top: 20px; }
+
+  /* 速度环 */
+  #ring { position: absolute; left: 6px; top: 24px; }
+  #spd { position: absolute; left: 6px; top: 68px; width: 168px; height: 56px;
+         display: flex; align-items: baseline; justify-content: center; }
+  #spd span { font-size: 56px; line-height: 56px; letter-spacing: -1px; color: var(--text); transition: color .2s; }
+  #spd em { font-style: normal; font-size: 16px; line-height: 16px; color: var(--dim); margin-left: 3px; }
+  #state { position: absolute; left: 6px; top: 128px; width: 168px; text-align: center;
+           font-size: 16px; line-height: 18px; color: var(--dim); }
+
+  /* 功率 */
+  #pbar { position: absolute; left: 30px; top: 190px; width: 120px; height: 6px;
+          background: var(--track); border-radius: 3px; overflow: hidden; }
+  #pbar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--green); }
+  #pwr { position: absolute; left: 6px; top: 204px; width: 168px; text-align: center;
+         font-size: 22px; line-height: 24px; color: var(--text); }
+
+  /* 右侧磁贴 */
+  .tile { position: absolute; left: 186px; width: 128px; background: var(--panel); border-radius: 12px; }
+  .cap { position: absolute; left: 10px; top: 6px; font-size: 12px; line-height: 13px; color: var(--dim); }
+  .sub { position: absolute; right: 10px; top: 6px; font-size: 12px; line-height: 13px; color: var(--dim); }
+  .val { position: absolute; left: 10px; top: 20px; font-size: 22px; line-height: 24px; }
+  .val small { font-size: 12px; margin-left: 3px; color: var(--dim); }
+
+  .t-r { top: 20px; height: 46px; }
+  .t-p { top: 70px; height: 46px; }
+  .t-b { top: 120px; height: 108px; }
+  .t-b .big { position: absolute; left: 9px; top: 30px; font-size: 56px; line-height: 56px; letter-spacing: -1px; }
+  .t-b .big em { font-style: normal; font-size: 16px; line-height: 16px; color: var(--dim); margin-left: 2px; }
+  .t-b .bbar { position: absolute; left: 10px; top: 100px; width: 108px; height: 6px;
+               background: var(--track); border-radius: 3px; overflow: hidden; }
+  .t-b .bbar i { display: block; height: 100%; width: 60%; border-radius: 3px; background: var(--accent); }
+
+  /* 控件区 */
+  #panel { width: 320px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--dim); }
+  #panel h1 { font-size: 14px; color: var(--text); font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { background: #1b242e; color: var(--text); border: 1px solid rgba(255,255,255,.08);
+           border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; font-family: inherit; }
+  button.on { background: var(--accent); color: #08120e; border-color: transparent; }
+  input[type=range] { width: 100%; }
+  body.shot { padding: 0; gap: 0; background: #000; display: block; }
+  body.shot #panel { display: none; }
+</style>
+</head>
+<body>
+<div id="lcd"><div id="screen"><div id="stage">
+  <div class="sta" id="elSta">· 在线</div>
+  <div class="gear" id="elGear">档位 3</div>
+
+  <canvas id="fx" width="176" height="176"></canvas>
+
+  <svg id="ring" width="168" height="168" viewBox="0 0 168 168">
+    <!-- 240° 圆弧 (150°→30°, 开口朝下), 半径 78, 圆心 (84,84) -->
+    <path d="M 16.45 123 A 78 78 0 1 1 151.55 123"
+          fill="none" stroke="#1e2a35" stroke-width="12" stroke-linecap="round"/>
+    <path id="ind" d="M 16.45 123 A 78 78 0 1 1 151.55 123"
+          fill="none" stroke="#00c896" stroke-width="12" stroke-linecap="round"
+          pathLength="240" stroke-dasharray="144 240"/>
+  </svg>
+
+  <div class="num" id="spd"><span>36</span><em>km/h</em></div>
+  <div id="state">行驶中</div>
+
+  <div id="pbar"><i></i></div>
+  <div id="pwr" class="num">312 W</div>
+
+  <div class="tile t-r"><div class="cap">骑行</div><div class="sub num" id="vTrip">里程 12.3km</div>
+    <div class="val num" id="vTime">1h23m</div></div>
+
+  <div class="tile t-p"><div class="cap">电压</div><div class="sub num" id="vCur">电流 12.4A</div>
+    <div class="val num" id="vVolt2">48.6<small>V</small></div></div>
+
+  <div class="tile t-b"><div class="cap">电量</div><div class="sub num" id="vRange">续航 42.5km</div>
+    <div class="big num"><span id="vBat">78</span><em>%</em></div>
+    <div class="bbar"><i id="bBar"></i></div></div>
+</div></div></div>
+
+<div id="panel">
+  <h1>九号车机仪表盘 · 320×240 预览（含粒子/平滑/入场动画）</h1>
+  <div class="row">
+    <button id="bAuto" class="on">自动骑行</button>
+    <button id="bAcc">加速</button>
+    <button id="bCru">巡航</button>
+    <button id="bBrk">刹车回收</button>
+    <button id="bIdle">静止</button>
+    <button id="bLock">锁车 (P)</button>
+  </div>
+  <div class="row"><span>车速</span><input id="spdR" type="range" min="0" max="80" value="36"><span id="spdL" class="num">36</span></div>
+</div>
+
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var $ = function (id) { return document.getElementById(id); };
+  var C = { accent: "#00c896", amber: "#f5a623", red: "#e0555a", green: "#36c26e",
+            orange: "#ff9f43", dim: "#74848f", text: "#e8f1f6",
+            spark: "#c6f5e6", sparkBoost: "#ff4bd8" };
+  var sparkColor = C.spark;
+
+  var SPEED_MAX = 80, BLINK_SPEED = 62;
+  var POWER_MAX = 3000, POWER_BOOST = 2000, ACCEL_BOOST = 1.0;
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  /* ---------------- 状态 ---------------- */
+  var st = { spd: 36, bat: 78, volt: 48.6, power: 312, range: 42.5, trip: 12.3,
+             gear: 3, locked: false, time: 4980 };
+  var disp = { spd: 0, power: 0, bat: 78 };
+
+  /* ---------------- 粒子层 ---------------- */
+  var cv = $("fx"), ctx = cv.getContext("2d");
+  var W = 176, H = 176, CX = 88, CY = 88;
+  var parts = [], spawnAcc = 0, last = 0;
+  var P = { spawnMin: 8, spawnMax: 44, vMin: 40, vMax: 200, max: 34,
+            lifeMin: 0.42, lifeMax: 0.88, r0Min: 15, r0Max: 27,
+            acc: 0.9, t1: 0.030, t2: 0.090, aMin: 150, aMax: 255, edge: 26 };
+
+  function edgeFade(x, y) {
+    var f = 1;
+    if (x < P.edge) f = x / P.edge;
+    if (x > W - P.edge) f = Math.min(f, (W - x) / P.edge);
+    if (y < P.edge) f = Math.min(f, y / P.edge);
+    if (y > H - P.edge) f = Math.min(f, (H - y) / P.edge);
+    return Math.max(0, f);
+  }
+  function spawn(k) {
+    var a = Math.random() * 6.2831853, ca = Math.cos(a), sa = Math.sin(a);
+    var sp = (P.vMin + (P.vMax - P.vMin) * k) * (0.65 + 0.7 * Math.random());
+    var r0 = P.r0Min + (P.r0Max - P.r0Min) * Math.random();
+    parts.push({ x: CX + ca * r0, y: CY + sa * r0, vx: ca * sp, vy: sa * sp,
+                 age: 0, life: P.lifeMin + (P.lifeMax - P.lifeMin) * Math.random(),
+                 a0: (P.aMin + (P.aMax - P.aMin) * Math.random()) * (0.55 + 0.45 * k),
+                 w: Math.random() < 0.3 ? 3 : 2 });
+  }
+  function stepParts(dt, k) {
+    spawnAcc += (P.spawnMin + (P.spawnMax - P.spawnMin) * k) * dt;
+    while (spawnAcc >= 1) { spawnAcc -= 1; if (parts.length < P.max) spawn(k); }
+    for (var i = parts.length - 1; i >= 0; i--) {
+      var p = parts[i];
+      p.age += dt;
+      if (p.age >= p.life) { parts.splice(i, 1); continue; }
+      var acc = 1 + P.acc * dt;
+      p.vx *= acc; p.vy *= acc;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.x < -8 || p.x > W + 8 || p.y < -8 || p.y > H + 8) parts.splice(i, 1);
+    }
+  }
+  function drawParts() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = sparkColor;
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      var fade = clamp(p.age / 0.05, 0, 1) * clamp((p.life - p.age) / (p.life * 0.4), 0, 1) * edgeFade(p.x, p.y);
+      var a = p.a0 * fade / 255;
+      if (a <= 0.03) continue;
+      var tf = clamp(p.age / P.t2, 0, 1), hf = clamp(p.age / P.t1, 0, 1);
+      var xt = p.x - p.vx * P.t2 * tf, yt = p.y - p.vy * P.t2 * tf;
+      var xh = p.x - p.vx * P.t1 * hf, yh = p.y - p.vy * P.t1 * hf;
+      ctx.globalAlpha = a * 0.32; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(xt, yt); ctx.lineTo(xh, yh); ctx.stroke();
+      ctx.globalAlpha = a; ctx.lineWidth = p.w;
+      ctx.beginPath(); ctx.moveTo(xh, yh); ctx.lineTo(p.x, p.y); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function render() {
+    var spd = Math.round(disp.spd);
+    $("spd").firstChild.textContent = spd;
+    var k = clamp(spd / SPEED_MAX, 0, 1);
+    $("ind").style.visibility = k > 0.005 ? "visible" : "hidden";
+    $("ind").setAttribute("stroke-dasharray", (240 * k) + " 240");
+    $("ind").setAttribute("stroke", spd >= BLINK_SPEED ? C.red : (spd >= 45 ? C.amber : C.accent));
+
+    var locked = st.locked;
+    var stateTxt = locked ? "已锁车" : (spd > 1 ? "行驶中" : "待机");
+    $("state").textContent = stateTxt;
+    $("state").style.color = locked ? C.amber : (spd > 1 ? C.accent : C.dim);
+    /* 档位: 直接显示数字, 0 档 = A; 锁车(=P 档) 时显示 P */
+    $("elGear").textContent = locked ? "P" : (st.gear === 0 ? "A" : String(st.gear));
+    $("elGear").style.color = locked ? C.amber : C.text;
+
+    var w = disp.power, wtxt, wc;
+    if (Math.abs(w) > 5) {
+      if (w > 0) { wtxt = Math.round(w) + " W"; wc = C.green; }
+      else { wtxt = "回收 " + Math.round(-w) + " W"; wc = C.orange; }
+    } else { wtxt = "0 W"; wc = C.dim; }
+    $("pwr").textContent = wtxt;
+    $("pwr").style.color = wc;
+    var bar = $("pbar").firstChild;
+    bar.style.width = Math.min(100, Math.abs(w) / POWER_MAX * 100) + "%";
+    bar.style.background = wc;
+
+    var bat = Math.round(disp.bat);
+    $("vBat").textContent = bat;
+    var bc = bat < 20 ? C.red : (bat < 40 ? C.amber : C.accent);
+    $("vBat").parentNode.style.color = bat < 20 ? C.red : C.text;
+    $("bBar").style.width = clamp(bat, 0, 100) + "%";
+    $("bBar").style.background = bc;
+    $("vVolt2").innerHTML = st.volt.toFixed(1) + "<small>V</small>";
+    var mm = Math.floor(st.time / 60), hh = Math.floor(mm / 60);
+    $("vTime").textContent = hh > 0 ? (hh + "h" + ("0" + (mm % 60)).slice(-2) + "m") : (mm + "m");
+    $("vTrip").textContent = "里程 " + st.trip.toFixed(1) + "km";
+    var cur = st.volt > 1 ? st.power / st.volt : 0;
+    $("vCur").textContent = cur.toFixed(1) + "A";
+    $("vCur").style.color = cur > 0.5 ? C.green : (cur < -0.5 ? C.orange : C.dim);
+    $("vRange").textContent = "续航 " + st.range.toFixed(1) + "km";
+  }
+
+  /* ---------------- 主循环 ---------------- */
+  var auto = !q.get("shot");
+  var t0 = performance.now(), blinkT = 0, accel = 0;
+
+  function tick(now) {
+    var dt = last ? (now - last) / 1000 : 0.033;
+    last = now;
+    if (dt <= 0 || dt > 0.3) dt = 0.033;
+
+    if (auto) {
+      var t = (now - t0) / 1000, cyc = t % 26;
+      if (cyc < 6) {                       /* 猛加速 0→62: 粒子紫红 */
+        st.spd = 62 * Math.pow(cyc / 6, 1.35); st.power = 400 + 2100 * (cyc / 6);
+      } else if (cyc < 15) {               /* 巡航 */
+        st.spd = 56 + 3 * Math.sin(t * 0.7); st.power = 420 + 300 * Math.sin(t * 1.3);
+      } else if (cyc < 18) {               /* 刹车回收 */
+        var k2 = (cyc - 15) / 3;
+        st.spd = 56 * (1 - Math.pow(k2, 0.7)); st.power = -120 - 900 * k2;
+      } else {                             /* 静止 */
+        st.spd = 0; st.power = 0;
+      }
+      st.bat = 78 - 22 * (t % 90) / 90;
+      st.volt = 42 + st.bat * 0.085;
+      st.range = 42.5 * (st.bat / 78);
+      st.trip = 12.3 + t * 0.008;
+      st.time += dt;
+    }
+
+    disp.spd += (st.spd - disp.spd) * (1 - Math.exp(-dt * 11));
+    disp.power += (st.power - disp.power) * (1 - Math.exp(-dt * 7));
+    disp.bat += (st.bat - disp.bat) * (1 - Math.exp(-dt * 3));
+
+    /* 加速判定: 车速平滑后求导, 或功率 > 2000W */
+    var dv = disp.spd - (window._prevSpd || 0);
+    window._prevSpd = disp.spd;
+    accel += ((dv / dt) - accel) * (1 - Math.exp(-dt * 5));
+    var boost = accel > ACCEL_BOOST || st.power > POWER_BOOST;
+    sparkColor = boost ? C.sparkBoost : C.spark;
+
+    stepParts(dt, clamp(disp.spd / 70, 0, 1));
+    drawParts();
+
+    /* 高速闪烁: 3.5Hz 红/白交替 */
+    if (Math.round(disp.spd) >= BLINK_SPEED) {
+      blinkT += dt;
+      var on = Math.floor(blinkT * 3.5 * 2) % 2 === 0;
+      $("spd").firstChild.style.color = on ? C.red : C.text;
+    } else {
+      blinkT = 0;
+      $("spd").firstChild.style.color = C.text;
+    }
+
+    render();
+    if (auto) requestAnimationFrame(tick);
+  }
+
+  var shot = q.get("shot");
+  if (q.get("spd") !== null) { st.spd = +q.get("spd"); }
+  if (q.get("bat") !== null) { st.bat = +q.get("bat"); }
+  if (q.get("lock") !== null) { st.locked = true; }
+  if (q.get("gear") !== null) { st.gear = +q.get("gear"); }
+  if (q.get("power") !== null) { st.power = +q.get("power"); }
+  if (shot) {
+    disp.spd = st.spd; disp.power = st.power; disp.bat = st.bat;
+    if (q.get("warm")) {                     /* 截图模式预热粒子, 拍出"跑起来"的一帧 */
+      for (var i = 0; i < 40; i++) stepParts(0.03, clamp(disp.spd / 55, 0, 1));
+    }
+    drawParts(); render();
+  }
+  else { requestAnimationFrame(tick); }
+
+  /* 入场动画(截图模式不加) */
+  if (!shot) {
+    $("stage").classList.add("enter");
+  }
+
+  /* 控件 */
+  function setMode(fn) { auto = false; fn(); disp.spd = st.spd; disp.power = st.power; render(); }
+  $("bAuto").onclick = function () { auto = true; t0 = performance.now(); requestAnimationFrame(tick); };
+  $("bAcc").onclick = function () { setMode(function () { st.spd = 60; st.power = 2300; }); };
+  $("bCru").onclick = function () { setMode(function () { st.spd = 38; st.power = 330; }); };
+  $("bBrk").onclick = function () { setMode(function () { st.spd = 12; st.power = -820; }); };
+  $("bIdle").onclick = function () { setMode(function () { st.spd = 0; st.power = 0; }); };
+  $("bLock").onclick = function () { setMode(function () { st.locked = true; st.spd = 0; st.power = 0; }); };
+  $("spdR").oninput = function () {
+    setMode(function () { st.spd = +this.value; }); $("spdL").textContent = this.value;
+  };
+
+  var scale = parseFloat(q.get("scale") || "2");
+  if (shot) {
+    document.body.className = "shot";
+    $("lcd").style.transform = "scale(1)";
+    $("lcd").style.boxShadow = "none";
+  } else {
+    $("lcd").style.transform = "scale(" + scale + ")";
+    $("lcd").style.height = (240 * scale) + "px";
+  }
+})();
+</script>
+</body>
+</html>
