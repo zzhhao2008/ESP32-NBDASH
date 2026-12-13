@@ -643,6 +643,10 @@ end
 sys.taskInit(function()
     pcall(function() fskv.init() end)
 
+    -- 5Hz 实时刷新: 电压/电流/温度/压差/SoC 每轮都读;
+    -- 电芯电压/均衡/探针/循环次数走全量轮, 约 10 轮(2s)补齐一次
+    bydble.interval(200)
+
     ui = buildUI()
     cellsUI = buildCellsUI()
     scanUI = buildScanScreen()
@@ -729,25 +733,38 @@ end)
 
 ------------------------------------------------------------
 -- 仪表盘刷新循环
+--   数据侧: bydble 5Hz 快轮询(电压/电流/温度/压差/SoC),
+--           电芯/均衡/探针/循环 由全量轮约 2s 补齐一次
+--   显示侧: 100ms 采样一次, 只在快照 tick 变化时重绘(≈5Hz)
 ------------------------------------------------------------
 sys.taskInit(function()
     local logTick = 0
+    local lastTick = -1
+    local lastAdv = ""
     while 1 do
-        sys.wait(200)
+        sys.wait(100)
         local info = bydble.info()
         if info then
+            local fresh = (info.time and info.time ~= lastTick) and true or false
+            if fresh then lastTick = info.time end
             if screen == "dash" then
                 if info.voltage then
-                    updateDash(info)
+                    if fresh then
+                        updateDash(info)
+                    end
                 elseif info.adv_voltage then
-                    -- 离线兜底: 广播包自带的电压/电量
-                    updateDashAdv(info)
+                    -- 离线兜底: 广播快照变化时才重绘
+                    local key = tostring(info.adv_voltage) .. "/" .. tostring(info.adv_soc)
+                    if key ~= lastAdv then
+                        lastAdv = key
+                        updateDashAdv(info)
+                    end
                 end
-            elseif screen == "cells" and info.voltage then
+            elseif screen == "cells" and info.voltage and fresh then
                 updateCells(info)
             end
             logTick = logTick + 1
-            if logTick >= 25 then
+            if logTick >= 50 then
                 logTick = 0
                 log.info("bydble", json.encode(info))
             end
