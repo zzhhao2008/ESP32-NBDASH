@@ -1,3 +1,8 @@
+------------------------------------------------------------
+-- 此版本采取使用手机连接AP进行配置的方式
+-- AP名称为DASH_MAC, 密码114514..
+-- HTTP_SRV API见wlanfuc.lua
+------------------------------------------------------------
 PROJECT = "BYD"
 VERSION = "1.0.0"
 -- sys库是标配
@@ -46,7 +51,6 @@ scanResults = {} -- { {name=, mac=, rssi=}, ... }
 ui = {} -- UI内的组件列表
 
 require "tools"
-
 
 -- 记录扫描结果
 local function addDevice(name, mac, rssi)
@@ -271,7 +275,7 @@ sys.taskInit(function()
         record(string.format("raw %04X 超时", addr))
     end)
 
-    local mac,name = getDev(true)
+    local mac, name = getDev(true)
     if name then
         log.info("bydble", "日常模式: 定点连接", name, string.toHex(mac))
         local ok = bydble.connect(name, mac)
