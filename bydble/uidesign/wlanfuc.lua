@@ -28,17 +28,19 @@ local function Srv(uri)
         local ordertype = pathArr[2]
         if ordertype == "startScan" then
             log.info("SRV", "远端请求：开始扫描")
-            startScan()
+            local res, msg = startScan()
             return json.encode({
-                code = 1,
-                msg = "已开始扫描"
+                code = res and 1 or 0,
+                msg = msg or "已开始扫描"
             })
         elseif ordertype == "scanRes" then
             log.info("SRV", "远端请求：获取扫描结果")
+            -- 拷贝一份扫描结果
+            local scanRes = deepCopy(scanResults)
             return json.encode({
                 code = 1,
                 msg = "获取成功",
-                data = scanResults
+                data = scanRes
             })
         elseif ordertype == "setDev" then
             log.info("SRV", "远端请求：设置电池信息")
@@ -80,8 +82,8 @@ local function Srv(uri)
                 code = 1,
                 msg = "获取成功",
                 data = {
-                    MAC = string.toHex(STATUS.BAT_MAC),
-                    BAT_NAME = STATUS.BAT_NAME,
+                    MAC = string.toHex(STATUS.BAT_MAC or 0),
+                    BAT_NAME = STATUS.BAT_NAME or "",
                     info = bydble.info()
                 }
             })

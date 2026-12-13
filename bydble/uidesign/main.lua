@@ -48,6 +48,7 @@ STATUS = {
 }
 
 scanResults = {} -- { {name=, mac=, rssi=}, ... }
+scanBusy = false -- 扫描进行中标志, 防止并发扫描
 ui = {} -- UI内的组件列表
 
 require "tools"
@@ -63,13 +64,18 @@ end
 
 -- 启动后台扫描
 function startScan()
+    if scanBusy then
+        record("扫描进行中, 忽略重复请求")
+        return false,"扫描进行中"
+    end
+    scanBusy = true
     scanResults = {}
     record("发起扫描")
     local ok = bydble.scan(15000)
     if not ok then
         record("扫描失败")
     else
-        record("扫描完成")
+        record("开始扫描")
     end
     return ok
 end
@@ -238,6 +244,7 @@ sys.taskInit(function()
     bydble.on("scan_done", function()
         record("扫描结束")
         setSta("扫描结束")
+        scanBusy = false
     end)
 
     bydble.on("found", function(name)

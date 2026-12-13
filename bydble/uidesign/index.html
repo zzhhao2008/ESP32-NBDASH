@@ -167,6 +167,8 @@
   }
   .btn-danger:hover:not(:disabled) { box-shadow: inset 0 0 0 1px rgba(224, 85, 90, 0.4); }
   .btn-block { width: 100%; }
+  .btnrow { display: flex; gap: 8px; }
+  .btnrow .btn-primary { flex: 1; }
 
   #scanStatus { font-size: 13px; color: var(--text-2); margin: 12px 0 4px; min-height: 20px; }
   #scanStatus.err { color: var(--red); }
@@ -296,7 +298,10 @@
         <h2>扫描设备</h2>
         <span class="meta" id="scanCount"></span>
       </div>
-      <button class="btn btn-primary btn-block" id="btnScan" type="button">开始扫描</button>
+      <div class="btnrow">
+        <button class="btn btn-primary" id="btnScan" type="button">开始扫描</button>
+        <button class="btn btn-ghost" id="btnRefresh" type="button">刷新列表</button>
+      </div>
       <div id="scanStatus"></div>
       <ul class="devlist" id="devList"></ul>
     </div>
@@ -458,6 +463,8 @@
   }
 
   function pollInfo() {
+    // 扫描流程中暂停仪表轮询, 减少设备端连接压力; 页面在后台时也跳过
+    if (scanFlow || document.hidden) return;
     return api("/info")
       .then(function (j) {
         if (j && j.code === 1) { setConn(true); renderInfo(j.data); }
@@ -470,6 +477,7 @@
 
   /* ---------- 扫描 ---------- */
   var scanning = false;
+  var scanFlow = false; // 扫描流程进行中(含轮询结果阶段), 期间暂停 /info 轮询
   function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
 
   function scanStatus(msg, err) {
@@ -530,6 +538,7 @@
   $("btnScan").addEventListener("click", function () {
     if (scanning) return;
     scanning = true;
+    scanFlow = true;
     var btn = $("btnScan");
     btn.disabled = true;
     btn.textContent = "扫描中";
@@ -538,6 +547,7 @@
 
     var finish = function (msg, err) {
       scanning = false;
+      scanFlow = false;
       btn.disabled = false;
       btn.textContent = "开始扫描";
       scanStatus(msg, err);
@@ -568,6 +578,24 @@
         return sleep(2000).then(poll);
       })
       .catch(function () { finish("请求失败", true); });
+  });
+
+  /* ---------- 只刷新列表(不发起新扫描) ---------- */
+  $("btnRefresh").addEventListener("click", function () {
+    api("/scanRes")
+      .then(function (j) {
+        if (j && j.code === 1) {
+          if (j.data && j.data.length) {
+            renderList(j.data);
+            scanStatus("已刷新");
+          } else {
+            scanStatus("暂无扫描结果");
+          }
+        } else {
+          scanStatus((j && j.msg) || "获取失败", true);
+        }
+      })
+      .catch(function () { scanStatus("请求失败", true); });
   });
 
   /* ---------- 清除配置 ---------- */
