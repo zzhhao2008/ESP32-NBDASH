@@ -39,7 +39,7 @@ local function Srv(uri)
             local scanRes = deepCopy(scanResults)
             for i = 1, #scanRes do
                 -- 转换MAC
-                scanRes[i].MAC = string.toHex(scanRes[i].MAC)
+                scanRes[i].mac = string.toHex(scanRes[i].mac or 0)
             end
             return json.encode({
                 code = 1,

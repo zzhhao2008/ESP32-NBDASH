@@ -34,11 +34,11 @@ function startConfigScr()
     lvgl.obj_set_pos(img, 0, 0)
 
     -- 使用二维码连接wifi
-    local qrcode_w = lvgl.qrcode_create(scr, 100)
+    local qrcode_w = lvgl.qrcode_create(scr, 100,0xffffff,0x0)
     lvgl.qrcode_update(qrcode_w, "WIFI:T:WPA;S:DASH_" .. STATUS.MAC .. ";P:114514..;;")
     lvgl.obj_align(qrcode_w, lvgl.scr_act(), lvgl.ALIGN_CENTER, -60, 20)
 
-    local qrcode_t = lvgl.qrcode_create(scr, 100)
+    local qrcode_t = lvgl.qrcode_create(scr, 100,0xffffff,0x0)
     lvgl.qrcode_update(qrcode_t, "http://192.168.4.1/")
-    lvgl.obj_align(qrcode_t, lvgl.scr_act(), lvgl.ALIGN_CENTER, 60, 20)
+    lvgl.obj_align(qrcode_t, lvgl.scr_act(), lvgl.ALIGN_CENTER, 80, 20)
 end
