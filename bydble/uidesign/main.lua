@@ -41,7 +41,7 @@ local FONTS = {
 }
 
 STATUS = {
-    DEV_MAC = "", -- 本机MAC
+    MAC = "", -- 本机MAC
 
     BAT_MAC = "", -- 电池MAC
     BAT_NAME = "" -- 电池名称
@@ -52,8 +52,8 @@ ui = {} -- UI内的组件列表
 
 require "tools"
 
--- 记录扫描结果
-local function addDevice(name, mac, rssi)
+-- 记录扫描结果 (scan 事件上报顺序为 name, rssi, mac)
+local function addDevice(name, rssi, mac)
     table.insert(scanResults, {
         name = name,
         mac = mac,
@@ -75,6 +75,7 @@ function startScan()
 end
 
 require "wlanfuc"
+require "ui"
 
 local CHARGE_NAMES = {
     [0] = "静置",
@@ -284,12 +285,14 @@ sys.taskInit(function()
             setSta("连接 " .. name)
         else
             log.info("bydble", "连接失败, 扫描并选择电池")
+            startConfigScr()
             startScan()
         end
     else
         startScan()
         record("无记忆, 扫描并选择电池")
         log.info("bydble", "首次使用: 扫描并选择电池")
+        startConfigScr()
     end
 end)
 

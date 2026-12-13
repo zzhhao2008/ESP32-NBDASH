@@ -19,12 +19,6 @@ function setVisible(t, visible)
     end
 end
 
-function setSta(txt)
-    if ui and ui.sta then
-        lvgl.label_set_text(ui.sta, txt)
-    end
-end
-
 ------------------------------------------------------------
 -- 通用辅助
 ------------------------------------------------------------
@@ -71,6 +65,7 @@ function setDev(mac, name)
     end)
     STATUS.BAT_MAC = mac
     STATUS.BAT_NAME = name
+    log.info("setDev", "MAC", string.toHex(mac), "name", name)
     return true
 end
 

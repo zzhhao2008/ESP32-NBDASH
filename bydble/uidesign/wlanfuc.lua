@@ -56,7 +56,7 @@ local function Srv(uri)
                     msg = "名称格式错误"
                 })
             end
-            if setDev(mac, name) then
+            if setDev(string.fromHex(mac), name) then
                 return json.encode({
                     code = 1,
                     msg = "设置成功,重启后自动连接电池"
@@ -80,7 +80,7 @@ local function Srv(uri)
                 code = 1,
                 msg = "获取成功",
                 data = {
-                    MAC = STATUS.MAC,
+                    MAC = string.toHex(STATUS.BAT_MAC),
                     BAT_NAME = STATUS.BAT_NAME,
                     info = bydble.info()
                 }
@@ -88,7 +88,7 @@ local function Srv(uri)
         elseif ordertype == "cls" then
             log.info("SRV", "远端请求：清空保存的电池信息")
             fskv.clear()
-            STATUS.MAC = ""
+            STATUS.BAT_MAC = ""
             STATUS.BAT_NAME = ""
             return json.encode({
                 code = 1,
