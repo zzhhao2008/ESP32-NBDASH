@@ -87,6 +87,17 @@ local function clamp(v, lo, hi)
     if v < lo then return lo elseif v > hi then return hi else return v end
 end
 
+-- LVGL7 的 obj_align 只在调用那一刻按对象当前尺寸算位置:
+-- 右上角对齐的 label 建出来是空串(宽 0)时, 左边缘会被贴到屏幕右边,
+-- 之后再 set_text 变长就整段溢出屏外被裁掉。所以每次改文本后都要重新 align。
+local function realignR(o, x, y)
+    lvgl.obj_align(o, nil, lvgl.ALIGN_IN_TOP_RIGHT, x, y)
+end
+
+local function realignC(o, y)
+    lvgl.obj_align(o, nil, lvgl.ALIGN_IN_TOP_MID, 0, y)
+end
+
 local function setVisible(t, visible)
     for _, o in pairs(t) do
         lvgl.obj_set_hidden(o, not visible)
@@ -133,10 +144,10 @@ local function buildUI()
     t.soh = reg(mkLabel("SoH --", F.z16, C.dim))
     lvgl.obj_align(t.soh, nil, lvgl.ALIGN_IN_TOP_RIGHT, -8, 3)
 
-    -- SoC 大圆环
+    -- SoC 大圆环 (26..176, 下方 64px 留给功率条 + 两行数据)
     t.arc = reg(lvgl.arc_create(lvgl.scr_act(), nil))
     lvgl.obj_set_size(t.arc, 150, 150)
-    lvgl.obj_set_pos(t.arc, 85, 28)
+    lvgl.obj_set_pos(t.arc, 85, 26)
     lvgl.arc_set_bg_angles(t.arc, 135, 45)
     lvgl.arc_set_range(t.arc, 0, 100)
     lvgl.arc_set_value(t.arc, 0)
@@ -157,16 +168,22 @@ local function buildUI()
     lvgl.obj_set_style_local_line_rounded(t.arc, lvgl.ARC_PART_INDIC,
         lvgl.STATE_DEFAULT, true)
 
+    -- 圆环内部三段(自上而下): SoC 数字 / % SOC / 实时功率
+    --   圆环 26..176, 圆心 y=101, 内半径约 63; 底部的 135°~45° 是缺口, 放字最宽松
     t.soc = reg(mkLabel("--", F.z22, C.text))
-    lvgl.obj_align(t.soc, t.arc, lvgl.ALIGN_CENTER, 0, -12)
+    lvgl.obj_align(t.soc, t.arc, lvgl.ALIGN_CENTER, 0, -14)
     t.unit = reg(mkLabel("% SOC", F.e14, C.dim))
-    lvgl.obj_align(t.unit, t.arc, lvgl.ALIGN_CENTER, 0, 16)
+    lvgl.obj_align(t.unit, t.arc, lvgl.ALIGN_CENTER, 0, 10)
+
+    -- 实时功率: 放在圆环内部(原来在底部和温度行压字), 充电绿/放电橙/静置灰
+    t.pwr = reg(mkLabel("--", F.z16, C.dim))
+    lvgl.obj_align(t.pwr, t.arc, lvgl.ALIGN_CENTER, 0, 32)
 
     -- 功率条(对齐 nbdash 仪表盘习惯: 放电橙 / 充电绿)
     t.pbar = reg(lvgl.bar_create(lvgl.scr_act(), nil))
-    lvgl.obj_set_size(t.pbar, 220, 10)
-    lvgl.obj_set_pos(t.pbar, 50, 192)
-    lvgl.bar_set_range(t.pbar, 0, 3000)
+    lvgl.obj_set_size(t.pbar, 200, 8)
+    lvgl.obj_set_pos(t.pbar, 60, 178)
+    lvgl.bar_set_range(t.pbar, 0, 1500)
     lvgl.bar_set_value(t.pbar, 0, lvgl.ANIM_OFF)
     lvgl.obj_set_style_local_bg_color(t.pbar, lvgl.BAR_PART_BG,
         lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
@@ -187,18 +204,23 @@ local function buildUI()
     lvgl.obj_set_style_local_radius(t.pbar, lvgl.BAR_PART_INDIC,
         lvgl.STATE_DEFAULT, 5)
 
-    t.power = reg(mkLabel("功率 --", F.z16, C.text))
-    lvgl.obj_align(t.power, nil, lvgl.ALIGN_IN_TOP_MID, 0, 204)
-
-    -- 底部两行数据
-    t.temp = reg(mkLabel("温度 --", F.z12, C.dim))
-    lvgl.obj_align(t.temp, nil, lvgl.ALIGN_IN_BOTTOM_MID, 0, -26)
-
+    -- 底部三行(全部 z12, 行距 17px, y=188/205/222 互不重叠):
+    --   188 电压 / 电流 / 压差
+    --   205 串数 / 温度 / MOS / 容量
+    --   222 左:循环次数    右:按键提示(静态)
+    -- 原来 pbar(192-202)/power(204+)/temp(199-214)/info(217-232)/hint(221-236)
+    -- 全挤在下 60px 里互相压字, 这是重排后的结果(功率已移进圆环内部)。
     t.info = reg(mkLabel("等待电池数据", F.z12, C.dim))
-    lvgl.obj_align(t.info, nil, lvgl.ALIGN_IN_BOTTOM_MID, 0, -8)
+    lvgl.obj_align(t.info, nil, lvgl.ALIGN_IN_TOP_MID, 0, 188)
 
-    t.hint = reg(mkLabel("X:电芯页 O:断开", F.z12, C.dim))
-    lvgl.obj_align(t.hint, nil, lvgl.ALIGN_IN_BOTTOM_LEFT, 4, -4)
+    t.temp = reg(mkLabel("温度 --", F.z12, C.dim))
+    lvgl.obj_align(t.temp, nil, lvgl.ALIGN_IN_TOP_MID, 0, 205)
+
+    t.cyc = reg(mkLabel("", F.z12, C.dim))
+    lvgl.obj_align(t.cyc, nil, lvgl.ALIGN_IN_TOP_LEFT, 8, 222)
+
+    t.hint = reg(mkLabel("X:电芯 O:断", F.z12, C.dim))
+    lvgl.obj_align(t.hint, nil, lvgl.ALIGN_IN_TOP_RIGHT, -8, 222)
 
     return t
 end
@@ -210,11 +232,12 @@ local function socColor(pct)
 end
 
 local function updateDash(info)
-    -- SoC 大圆环
+    -- SoC 大圆环 (圆环内居中, 数字由 "--" 变 "100" 后要重新居中)
     local soc = info.soc
     lvgl.arc_set_value(ui.arc, clamp(math.floor((soc or 0) + 0.5), 0, 100))
     lvgl.label_set_text(ui.soc,
         soc and string.format("%d", math.floor(soc + 0.5)) or "--")
+    lvgl.obj_align(ui.soc, ui.arc, lvgl.ALIGN_CENTER, 0, -14)
     lvgl.obj_set_style_local_text_color(ui.soc, lvgl.LABEL_PART_MAIN,
         lvgl.STATE_DEFAULT, lvgl.color_hex(socColor(soc or 0)))
     lvgl.obj_set_style_local_line_color(ui.arc, lvgl.ARC_PART_INDIC,
@@ -223,6 +246,7 @@ local function updateDash(info)
     -- 充放电状态
     if info.charge_state then
         lvgl.label_set_text(ui.state, CHARGE_NAMES[info.charge_state] or "?")
+        realignC(ui.state, 3)          -- "" -> "放电中" 后重新贴中, 否则会偏右
         local c = C.dim
         if info.charge_state == 1 then c = C.green
         elseif info.charge_state == 2 then c = C.orange end
@@ -230,41 +254,52 @@ local function updateDash(info)
             lvgl.STATE_DEFAULT, lvgl.color_hex(c))
     end
 
-    -- SoH
+    -- SoH (右上角: 文本变长后必须重新 align, 否则会被屏边裁掉)
     if info.soh and info.soh > 0 then
         lvgl.label_set_text(ui.soh, string.format("SoH %.1f%%", info.soh))
+        realignR(ui.soh, -8, 3)
     end
 
-    -- 功率条: 本协议充电为正 → 充电绿/放电橙
+    -- 实时功率: 圆环内部大数字 + 底部功率条(本协议充电为正 → 充电绿/放电橙)
     local w = info.power or 0
+    local wc = C.dim
+    local wtxt
     if math.abs(w) > 5 then
-        lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 3000), lvgl.ANIM_ON)
+        lvgl.bar_set_value(ui.pbar, clamp(math.abs(w), 0, 1500), lvgl.ANIM_ON)
         if w > 0 then
+            wc = C.green
+            wtxt = string.format("充电 %dW", w)
             lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC,
-                lvgl.STATE_DEFAULT, lvgl.color_hex(C.green))
-            lvgl.label_set_text(ui.power, string.format("充电 %dW", w))
-            lvgl.obj_set_style_local_text_color(ui.power, lvgl.LABEL_PART_MAIN,
                 lvgl.STATE_DEFAULT, lvgl.color_hex(C.green))
         else
+            wc = C.orange
+            wtxt = string.format("放电 %dW", -w)
             lvgl.obj_set_style_local_bg_color(ui.pbar, lvgl.BAR_PART_INDIC,
                 lvgl.STATE_DEFAULT, lvgl.color_hex(C.orange))
-            lvgl.label_set_text(ui.power, string.format("放电 %dW", -w))
-            lvgl.obj_set_style_local_text_color(ui.power, lvgl.LABEL_PART_MAIN,
-                lvgl.STATE_DEFAULT, lvgl.color_hex(C.orange))
         end
+    else
+        -- 静置/极小电流: 清掉上一次的 "放电 xxW", 别留旧读数
+        lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
+        wtxt = "0W"
     end
+    lvgl.label_set_text(ui.pwr, wtxt)
+    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, 32)
+    lvgl.obj_set_style_local_text_color(ui.pwr, lvgl.LABEL_PART_MAIN,
+        lvgl.STATE_DEFAULT, lvgl.color_hex(wc))
 
-    -- 底部行 1: 电压 / 电流 / 压差 / 循环
+    -- 行 1: 电压 / 电流 / 压差（约 150px, 居中不会触边）
     local s = {}
-    if info.voltage then s[#s + 1] = string.format("电压%.2fV", info.voltage) end
-    if info.current then s[#s + 1] = string.format("电流%.2fA", info.current) end
+    if info.voltage then s[#s + 1] = string.format("%.2fV", info.voltage) end
+    if info.current then s[#s + 1] = string.format("%.2fA", info.current) end
     if info.delta then s[#s + 1] = string.format("压差%dmV", info.delta) end
-    if info.cycles then s[#s + 1] = string.format("循环%d", info.cycles) end
     if #s > 0 then
-        lvgl.label_set_text(ui.info, table.concat(s, "  "))
+        lvgl.label_set_text(ui.info, table.concat(s, "   "))
+        realignC(ui.info, 188)
+        lvgl.obj_set_style_local_text_color(ui.info, lvgl.LABEL_PART_MAIN,
+            lvgl.STATE_DEFAULT, lvgl.color_hex(C.text))
     end
 
-    -- 底部行 2: 温度(全域 min/max + MOS) / 串数 / 容量
+    -- 行 2: 串数 / 温度(全域 min/max + MOS) / 容量
     local s2 = {}
     if info.cell_count then s2[#s2 + 1] = string.format("%d串", info.cell_count) end
     if info.temp_min and info.temp_max then
@@ -272,30 +307,44 @@ local function updateDash(info)
     end
     if info.mos_temp then s2[#s2 + 1] = string.format("MOS%.1f℃", info.mos_temp) end
     if info.cap_full and info.cap_full > 0 then
-        s2[#s2 + 1] = string.format("%.1f/%.1fAh", info.cap_remain or 0, info.cap_full)
+        s2[#s2 + 1] = string.format("%.1fAh", info.cap_full)
     end
     if #s2 > 0 then
         lvgl.label_set_text(ui.temp, table.concat(s2, "  "))
+        realignC(ui.temp, 205)
     end
+
+    -- 行 3 左: 循环次数
+    lvgl.label_set_text(ui.cyc,
+        info.cycles and string.format("循环%d", info.cycles) or "")
 end
 
 -- 离线降级: 用广播快照(免连接)刷新 SoC/电压
 local function updateDashAdv(info)
     lvgl.label_set_text(ui.state, "广播快照")
+    realignC(ui.state, 3)
     lvgl.obj_set_style_local_text_color(ui.state, lvgl.LABEL_PART_MAIN,
         lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     local soc = info.adv_soc
     lvgl.arc_set_value(ui.arc, clamp(math.floor((soc or 0) + 0.5), 0, 100))
     lvgl.label_set_text(ui.soc,
         soc and string.format("%d", math.floor(soc + 0.5)) or "--")
-    lvgl.label_set_text(ui.power, "离线")
-    lvgl.obj_set_style_local_text_color(ui.power, lvgl.LABEL_PART_MAIN,
+    lvgl.obj_align(ui.soc, ui.arc, lvgl.ALIGN_CENTER, 0, -14)
+    lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
+    lvgl.label_set_text(ui.pwr, "离线")
+    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, 32)
+    lvgl.obj_set_style_local_text_color(ui.pwr, lvgl.LABEL_PART_MAIN,
         lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     lvgl.label_set_text(ui.info,
-        string.format("电压%.2fV (广播免连接)", info.adv_voltage or 0))
+        string.format("离线 %.2fV (广播)", info.adv_voltage or 0))
+    realignC(ui.info, 188)
+    lvgl.obj_set_style_local_text_color(ui.info, lvgl.LABEL_PART_MAIN,
+        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     if info.sn then
         lvgl.label_set_text(ui.temp, "SN " .. info.sn)
+        realignC(ui.temp, 205)
     end
+    lvgl.label_set_text(ui.cyc, "")
 end
 
 -- 断链时清空读数, 但保留广播兜底显示
@@ -304,16 +353,21 @@ local function dashClear()
     lvgl.arc_set_value(ui.arc, 0)
     lvgl.label_set_text(ui.soc, "--")
     lvgl.bar_set_value(ui.pbar, 0, lvgl.ANIM_OFF)
-    lvgl.label_set_text(ui.power, "离线")
-    lvgl.obj_set_style_local_text_color(ui.power, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     lvgl.label_set_text(ui.state, "")
     lvgl.label_set_text(ui.info, "离线")
+    realignC(ui.info, 188)
+    lvgl.obj_set_style_local_text_color(ui.info, lvgl.LABEL_PART_MAIN,
+        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     lvgl.label_set_text(ui.temp, "")
+    lvgl.label_set_text(ui.cyc, "")
+    lvgl.label_set_text(ui.pwr, "--")
+    lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, 32)
+    lvgl.obj_set_style_local_text_color(ui.pwr, lvgl.LABEL_PART_MAIN,
+        lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
 end
 
 ------------------------------------------------------------
--- 电芯电压页（screen = "cells"）: 6列×4行网格, 均衡中绿色
+-- 电芯电压页（screen = "cells"）: 4列×6行网格, 均衡中绿色
 ------------------------------------------------------------
 local function buildCellsUI()
     local t = {}
@@ -335,12 +389,14 @@ local function buildCellsUI()
     lvgl.obj_align(t.bal, nil, lvgl.ALIGN_IN_TOP_RIGHT, -8, 8)
     t.elems[#t.elems + 1] = t.bal
 
+    -- 4 列 × 6 行: 6 列时列距只有 52px, "01 3489" 宽约 48px 会粘连,
+    -- 第 6 列还被屏右边裁掉; 4 列列距 74px, 最后一行结束在 y≈193
     for i = 1, 24 do
-        local col = (i - 1) % 6
-        local row = math.floor((i - 1) / 6)
+        local col = (i - 1) % 4
+        local row = math.floor((i - 1) / 4)
         local r = mkLabel("", F.z12, C.dim)
         lvgl.obj_align(r, nil, lvgl.ALIGN_IN_TOP_LEFT,
-            12 + col * 52, 34 + row * 40)
+            26 + col * 74, 38 + row * 28)
         t.grid[i] = r
         t.elems[#t.elems + 1] = r
     end
@@ -356,6 +412,7 @@ local function updateCells(info)
     if not cellsUI then return end
     lvgl.label_set_text(cellsUI.title,
         string.format("电芯电压 %d串", info.cell_count or 0))
+    realignC(cellsUI.title, 6)
     lvgl.label_set_text(cellsUI.delta,
         string.format("压差 %dmV", info.delta or 0))
 
@@ -383,6 +440,7 @@ local function updateCells(info)
     end
     lvgl.label_set_text(cellsUI.bal,
         (nbal > 0) and string.format("均衡%d串", nbal) or "")
+    realignR(cellsUI.bal, -8, 8)   -- 文本变长后重新贴右边, 防越界被裁
 end
 
 ------------------------------------------------------------
@@ -479,6 +537,7 @@ local function buildScanScreen()
 
     function scanSetSta(txt)
         lvgl.label_set_text(t.sta, txt)
+        lvgl.obj_align(t.sta, nil, lvgl.ALIGN_IN_BOTTOM_MID, 0, -26)
     end
 
     return t
@@ -643,9 +702,9 @@ end
 sys.taskInit(function()
     pcall(function() fskv.init() end)
 
-    -- 5Hz 实时刷新: 电压/电流/温度/压差/SoC 每轮都读;
-    -- 电芯电压/均衡/探针/循环次数走全量轮, 约 10 轮(2s)补齐一次
-    bydble.interval(200)
+    -- 2.5Hz 实时刷新(400ms): 电压/电流/温度/压差/SoC 每轮都读;
+    -- 电芯电压/均衡/探针/循环次数走全量轮, 约 10 轮(4s)补齐一次
+    bydble.interval(400)
 
     ui = buildUI()
     cellsUI = buildCellsUI()
@@ -733,14 +792,15 @@ end)
 
 ------------------------------------------------------------
 -- 仪表盘刷新循环
---   数据侧: bydble 5Hz 快轮询(电压/电流/温度/压差/SoC),
---           电芯/均衡/探针/循环 由全量轮约 2s 补齐一次
---   显示侧: 100ms 采样一次, 只在快照 tick 变化时重绘(≈5Hz)
+--   数据侧: bydble 2.5Hz 快轮询(400ms, 电压/电流/温度/压差/SoC),
+--           电芯/均衡/探针/循环 由全量轮约 4s 补齐一次
+--   显示侧: 100ms 采样一次, 只在快照 tick 变化时重绘
 ------------------------------------------------------------
 sys.taskInit(function()
     local logTick = 0
     local lastTick = -1
     local lastAdv = ""
+    local lastCells = ""
     while 1 do
         sys.wait(100)
         local info = bydble.info()
@@ -760,8 +820,15 @@ sys.taskInit(function()
                         updateDashAdv(info)
                     end
                 end
-            elseif screen == "cells" and info.voltage and fresh then
-                updateCells(info)
+            elseif screen == "cells" and info.voltage then
+                -- 电芯页只有全量轮(约 4s)才变, 没必要跟着实时值重绘 24 个格子
+                local key = tostring(info.cell_count) .. "/" .. tostring(info.delta)
+                    .. "/" .. tostring(info.balance)
+                    .. "/" .. tostring(info.cells and info.cells[1])
+                if key ~= lastCells then
+                    lastCells = key
+                    updateCells(info)
+                end
             end
             logTick = logTick + 1
             if logTick >= 50 then
