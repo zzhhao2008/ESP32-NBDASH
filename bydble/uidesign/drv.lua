@@ -26,6 +26,7 @@ if not success then
     log.error("LCD initialization failed: " .. tostring(err or "unknown error"))
     return
 end
+qlcd.clear(0)
 qlcd.lvgl_register()
 
 pwm.open(13, 5000, 0)

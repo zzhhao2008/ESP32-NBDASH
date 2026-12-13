@@ -194,6 +194,25 @@
   .curdev .mac { font-size: 12px; color: var(--text-3); flex-shrink: 0; }
   .curdev .none { font-size: 14px; color: var(--text-3); }
 
+  /* 手动添加 */
+  .fields { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+  .field > span { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 6px; }
+  .field input {
+    width: 100%;
+    height: 40px;
+    padding: 0 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-btn);
+    color: var(--text);
+    font-size: 14px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+  .field input:focus { border-color: var(--accent); }
+  .field input::placeholder { color: var(--text-3); }
+
   /* 日志 */
   #logView {
     background: var(--surface);
@@ -304,6 +323,26 @@
       </div>
       <div id="scanStatus"></div>
       <ul class="devlist" id="devList"></ul>
+    </div>
+
+    <div class="card">
+      <div class="cardhead">
+        <h2>手动添加</h2>
+        <span class="meta">MAC 12 位十六进制</span>
+      </div>
+      <div class="fields">
+        <label class="field">
+          <span>MAC</span>
+          <input class="num" id="inMac" type="text" maxlength="17" placeholder="如 F412FA56AB3C"
+                 autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>名称</span>
+          <input id="inName" type="text" maxlength="64" placeholder="BLE 广播名称"
+                 autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+      <button class="btn btn-primary btn-block" id="btnManual" type="button">保存</button>
     </div>
   </section>
 
@@ -596,6 +635,31 @@
         }
       })
       .catch(function () { scanStatus("请求失败", true); });
+  });
+
+  /* ---------- 手动添加 MAC 与名称 ---------- */
+  function manualSave() {
+    var mac = $("inMac").value.replace(/[\s:.\-]/g, "").toUpperCase();
+    var name = $("inName").value.trim();
+    if (!/^[0-9A-F]{12}$/.test(mac)) {
+      toast("MAC 需为 12 位十六进制", false);
+      return;
+    }
+    if (!name || name.length > 64) {
+      toast("名称需为 1-64 个字符", false);
+      return;
+    }
+    chooseDev(mac, name).then(function () {
+      $("inMac").value = "";
+      $("inName").value = "";
+    });
+  }
+  $("btnManual").addEventListener("click", manualSave);
+  $("inMac").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") manualSave();
+  });
+  $("inName").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") manualSave();
   });
 
   /* ---------- 清除配置 ---------- */
