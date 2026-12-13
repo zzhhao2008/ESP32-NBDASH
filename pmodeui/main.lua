@@ -38,7 +38,7 @@ FONTLIST = {}
 ------------------------------------------------------------
 local SCREEN_W = 320 -- 屏幕宽（drv.lua: 320x240）
 
-local CAR_X, CAR_Y = 160, 20 -- 车辆停留位置（沿用原坐标，想让车再靠左就把 CAR_X 调小）
+local CAR_X, CAR_Y = 120, 20 -- 车辆停留位置（沿用原坐标，想让车再靠左就把 CAR_X 调小）
 local CAR_OFF_X = SCREEN_W   -- 场外起点/退场点：图左边缘贴住屏幕右边界，完全不可见
 local CAR_ANIM_MS = 500      -- 入场 / 退场 0.5s
 
@@ -59,7 +59,7 @@ sys.taskInit(function()
     -- 纯黑背景：disp 底色 + screen 自身背景色都刷一遍（screen 默认带主题底色，只设 disp 不够）
     lvgl.disp_set_bg_color(lvgl.scr_act(), lvgl.COLOR_WHITE)
     lvgl.obj_set_style_local_bg_color(lvgl.scr_act(), lvgl.OBJ_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(0xffffff))
+        lvgl.STATE_DEFAULT, lvgl.color_hex(0x0))
     lvgl.obj_set_style_local_bg_opa(lvgl.scr_act(), lvgl.OBJ_PART_MAIN,
         lvgl.STATE_DEFAULT, lvgl.OPA_COVER)
 
@@ -77,7 +77,7 @@ sys.taskInit(function()
             lvgl.STATE_DEFAULT, gear_font)
     end
     lvgl.obj_set_style_local_text_color(gear, lvgl.LABEL_PART_MAIN,
-        lvgl.STATE_DEFAULT, lvgl.color_hex(0x111111))
+        lvgl.STATE_DEFAULT, lvgl.color_hex(0xffffff))
 
     ----------------------------------------------------------
     -- 小工具
