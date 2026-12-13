@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BYD 电池仪表盘 · UI 预览 (320x240)</title>
+<style>
+  :root {
+    --bg: #0b1015;
+    --panel: #151e27;
+    --track: #1e2a35;
+    --text: #e8f1f6;
+    --dim: #74848f;
+    --accent: #00c896;
+    --amber: #f5a623;
+    --green: #36c26e;
+    --orange: #ff9f43;
+    --red: #e0555a;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #05080b; color: var(--text);
+    font-family: "OPPO Sans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px;
+  }
+  .num { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+  #lcd { transform-origin: top left; border-radius: 6px;
+         box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 18px 50px rgba(0,0,0,.6); }
+  #screen { position: relative; width: 320px; height: 240px; overflow: hidden; background: var(--bg); }
+
+  /* 顶栏 */
+  .sta { position: absolute; left: 7px; top: 2px; font-size: 12px; line-height: 16px; color: var(--dim); }
+  .dev { position: absolute; right: 7px; top: 2px; font-size: 12px; line-height: 16px; color: var(--dim); text-align: right; }
+
+  /* 左侧: SoC 环 */
+  #ring { position: absolute; left: 6px; top: 24px; }
+  #soc { position: absolute; left: 6px; top: 68px; width: 168px; height: 56px;
+         display: flex; align-items: baseline; justify-content: center; }
+  #soc span { font-size: 56px; line-height: 56px; letter-spacing: -1px; }
+  #soc em { font-style: normal; font-size: 20px; line-height: 20px; color: var(--dim); margin-left: 3px; }
+  #state { position: absolute; left: 6px; top: 128px; width: 168px; text-align: center;
+           font-size: 16px; line-height: 18px; }
+  #pbar { position: absolute; left: 30px; top: 190px; width: 120px; height: 6px;
+          background: var(--track); border-radius: 3px; overflow: hidden; }
+  #pbar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--orange);
+            transition: width .3s ease, background-color .3s ease; }
+  #pwr { position: absolute; left: 6px; top: 200px; width: 168px; text-align: center;
+         font-size: 22px; line-height: 24px; }
+
+  /* 右侧磁贴 */
+  .tile { position: absolute; left: 186px; width: 128px; background: var(--panel); border-radius: 12px; }
+  .cap { position: absolute; left: 10px; font-size: 12px; line-height: 13px; color: var(--dim); }
+  .val { position: absolute; left: 10px; font-size: 22px; line-height: 24px; }
+  .val small { font-size: 12px; margin-left: 3px; color: var(--dim); }
+
+  .t-v { top: 20px; height: 46px; }
+  .t-i { top: 70px; height: 46px; }
+  .t-v .cap, .t-i .cap { top: 5px; }
+  .t-v .val, .t-i .val { top: 20px; }
+
+  /* 温度: 主视觉磁贴 */
+  .t-t { top: 120px; height: 108px; }
+  .t-t .cap { top: 9px; }
+  .t-t .big { position: absolute; left: 9px; top: 34px; font-size: 56px; line-height: 56px; letter-spacing: -1px; }
+  .t-t .big em { font-style: normal; font-size: 18px; line-height: 18px; color: var(--dim); margin-left: 1px; }
+  .t-t .rng { position: absolute; right: 10px; top: 6px; font-size: 12px; line-height: 13px; color: var(--dim); }
+
+  /* 控件区 */
+  #panel { width: 320px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--dim); }
+  #panel h1 { font-size: 14px; color: var(--text); font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { background: #1b242e; color: var(--text); border: 1px solid rgba(255,255,255,.08);
+           border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; font-family: inherit; }
+  button.on { background: var(--accent); color: #08120e; border-color: transparent; }
+  input[type=range] { width: 100%; }
+  body.shot { padding: 0; gap: 0; background: #000; display: block; }
+  body.shot #panel { display: none; }
+</style>
+</head>
+<body>
+<div id="lcd"><div id="screen">
+  <div class="sta" id="elSta">· 在线</div>
+  <div class="dev num" id="elDev">压差 8mV</div>
+
+  <svg id="ring" width="168" height="168" viewBox="0 0 168 168">
+    <!-- 240° 圆弧 (150°→30°, 开口朝下), 半径 78, 圆心 (84,84) -->
+    <path d="M 16.45 123 A 78 78 0 1 1 151.55 123"
+          fill="none" stroke="#1e2a35" stroke-width="12" stroke-linecap="round"/>
+    <path id="ind" d="M 16.45 123 A 78 78 0 1 1 151.55 123"
+          fill="none" stroke="#00c896" stroke-width="12" stroke-linecap="round"
+          pathLength="240" stroke-dasharray="168 240"/>
+  </svg>
+
+  <div class="num" id="soc"><span>78</span><em>%</em></div>
+  <div id="state">充电中</div>
+
+  <div id="pbar"><i></i></div>
+  <div id="pwr" class="num">312 W</div>
+
+  <div class="tile t-v"><div class="cap">电压</div><div class="val num" id="vV">76.83<small>V</small></div></div>
+  <div class="tile t-i"><div class="cap">电流</div><div class="val num" id="vI">12.42<small>A</small></div></div>
+  <div class="tile t-t">
+    <div class="cap">温度</div>
+    <div class="big num"><span id="vT">28</span><em>℃</em></div>
+    <div class="rng num" id="vRange">25.0 ~ 28.0</div>
+  </div>
+</div></div>
+
+<div id="panel">
+  <h1>BYD 电池仪表盘 · 320×240 布局预览</h1>
+  <div class="row">
+    <button id="bAuto" class="on">自动演示</button>
+    <button id="bChg">充电</button>
+    <button id="bDis">放电</button>
+    <button id="bIdle">静置</button>
+    <button id="bOff">离线</button>
+  </div>
+  <div class="row"><span>SoC</span><input id="socR" type="range" min="0" max="100" value="78"><span id="socL" class="num">78%</span></div>
+</div>
+
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var $ = function (id) { return document.getElementById(id); };
+  var C = { accent: "#00c896", amber: "#f5a623", red: "#e0555a", green: "#36c26e",
+            orange: "#ff9f43", dim: "#74848f", text: "#e8f1f6" };
+
+  function socColor(v) { return v < 20 ? C.red : (v < 50 ? C.amber : C.accent); }
+  function tempColor(t) { return t >= 55 ? C.red : (t >= 45 ? C.amber : C.accent); }
+  function dColor(d)   { return d >= 60 ? C.red : (d >= 30 ? C.amber : C.dim); }
+
+  var st = { soc: 78, mode: 1, power: 312, v: 76.83, i: 12.42, tmin: 25, tmax: 28, delta: 8, online: true };
+
+  function render() {
+    var soc = Math.round(st.soc);
+    $("soc").firstElementChild.textContent = soc;
+    $("soc").firstElementChild.style.color = !st.online ? C.dim : (soc < 20 ? C.red : C.text);
+    $("ind").setAttribute("stroke-dasharray", (240 * soc / 100) + " 240");
+    $("ind").setAttribute("stroke", socColor(soc));
+
+    var names = { 0: "静置", 1: "充电中", 2: "放电中" };
+    var stc = st.mode === 1 ? C.green : st.mode === 2 ? C.orange : C.dim;
+    $("state").textContent = st.online ? (names[st.mode] || "静置") : "广播快照";
+    $("state").style.color = st.online ? stc : C.dim;
+
+    if (!st.online) {
+      $("pwr").textContent = "离线";
+      $("pwr").style.color = C.dim;
+      $("pbar").firstElementChild.style.width = "0%";
+    } else {
+      var w = st.power, txt, c;
+      if (Math.abs(w) > 5) { txt = Math.abs(w) + " W"; c = w > 0 ? C.green : C.orange; }
+      else { txt = "0 W"; c = C.dim; }
+      $("pwr").textContent = txt;
+      $("pwr").style.color = c;
+      $("pbar").firstElementChild.style.width = Math.min(100, Math.abs(w) / 1500 * 100) + "%";
+      $("pbar").firstElementChild.style.background = c;
+    }
+
+    $("vV").innerHTML = st.v.toFixed(2) + '<small>V</small>';
+    if (!st.online) {
+      $("vI").innerHTML = "--";
+      $("vI").style.color = C.dim;
+      $("vT").textContent = "--";
+      $("vT").parentNode.style.color = C.dim;
+      $("vRange").textContent = "";
+      $("elDev").textContent = "压差 --";
+      $("elDev").style.color = C.dim;
+    } else {
+      $("vI").innerHTML = st.i.toFixed(2) + '<small>A</small>';
+      $("vI").style.color = st.i > 0.1 ? C.green : (st.i < -0.1 ? C.orange : C.text);
+      $("vT").textContent = Math.round(st.tmax);
+      $("vT").parentNode.style.color = tempColor(st.tmax);
+      $("vRange").textContent = st.tmin.toFixed(1) + " ~ " + st.tmax.toFixed(1);
+      $("elDev").textContent = "压差 " + st.delta + " mV";
+      $("elDev").style.color = dColor(st.delta);
+    }
+  }
+
+  var scale = parseFloat(q.get("scale") || "2");
+  if (q.get("shot")) {
+    document.body.className = "shot";
+    $("lcd").style.transform = "scale(1)";
+    $("lcd").style.boxShadow = "none";
+  } else {
+    $("lcd").style.transform = "scale(" + scale + ")";
+    $("lcd").style.height = (240 * scale) + "px";
+  }
+
+  function setMode(m) {
+    st.mode = m;
+    if (m === 1) { st.i = 12.42; st.power = 312; }
+    else if (m === 2) { st.i = -18.06; st.power = -1385; }
+    else { st.i = 0.02; st.power = 0; }
+    render();
+  }
+
+  if (q.get("soc")) { st.soc = +q.get("soc"); $("socR").value = st.soc; }
+  if (q.get("mode")) setMode(+q.get("mode"));
+  if (q.get("off")) { st.online = false; }
+  if (q.get("tmax")) { st.tmax = +q.get("tmax"); st.tmin = st.tmax - 3; }
+  if (q.get("delta")) st.delta = +q.get("delta");
+
+  var auto = !q.get("shot"), t0 = performance.now();
+  function tick(now) {
+    if (!auto) return;
+    var t = (now - t0) / 1000, cyc = t % 30;
+    if (cyc < 10) {
+      st.mode = 1; st.soc = 55 + cyc * 2.2; st.i = 8 + 6 * Math.sin(t);
+      st.power = Math.round(st.i * st.v);
+    } else if (cyc < 22) {
+      st.mode = 2; st.soc = 77 - (cyc - 10) * 2.4; st.i = -10 - 9 * Math.abs(Math.sin(t * 1.7));
+      st.power = Math.round(st.i * st.v);
+    } else { st.mode = 0; st.i = 0.02; st.power = 0; st.soc = 48; }
+    st.v = 71 + st.soc * 0.075;
+    st.tmax = 26 + 3 * Math.sin(t * 0.35);
+    st.tmin = st.tmax - 3;
+    st.delta = Math.round(6 + 5 * Math.abs(Math.sin(t * 0.5)));
+    $("socR").value = Math.round(st.soc);
+    $("socL").textContent = Math.round(st.soc) + "%";
+    render();
+    requestAnimationFrame(tick);
+  }
+  if (auto) requestAnimationFrame(tick);
+
+  $("socR").addEventListener("input", function () {
+    auto = false; st.soc = +this.value; $("socL").textContent = this.value + "%"; render();
+  });
+  $("bAuto").onclick = function () { auto = true; t0 = performance.now(); requestAnimationFrame(tick); };
+  $("bChg").onclick = function () { auto = false; setMode(1); };
+  $("bDis").onclick = function () { auto = false; setMode(2); };
+  $("bIdle").onclick = function () { auto = false; setMode(0); };
+  $("bOff").onclick = function () { auto = false; st.online = false; render(); };
+  render();
+})();
+</script>
+</body>
+</html>
