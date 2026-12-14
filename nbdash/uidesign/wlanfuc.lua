@@ -21,7 +21,7 @@ local AP_URL = "http://192.168.4.1/"
 -- AP 口令: 随机生成 + 持久化(16 位, 58 字符表, 无易混字符)
 ------------------------------------------------------------
 local PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-local PW_LEN = 16
+local PW_LEN = 8
 
 local function randomString(n)
     local rnd
@@ -121,22 +121,6 @@ end
 -- 请求处理
 ------------------------------------------------------------
 local function srv(fd, method, uri, headers, body)
-    -- 首页: 优先静态 index.html
-    if method == "GET" and (uri == "/" or uri == "/index.html") then
-        local page = readPage()
-        if page then
-            return 200, {
-                ["Content-Type"] = "text/html; charset=utf-8",
-                ["Cache-Control"] = "no-store"
-            }, page
-        end
-        return 200, { ["Content-Type"] = "text/html; charset=utf-8" },
-            "<h1>NBDASH</h1><p>index.html 未打包进 luadb, 只能用 API 配置</p>"
-    end
-    if uri == "/favicon.ico" then
-        return 204, {}, ""
-    end
-
     local pathArr = split(uri, "/")
     local cmd = pathArr[2]
     if cmd == nil then
@@ -196,7 +180,7 @@ sys.taskInit(function()
     wlan.init()
     local mac = wlan.getMac() or ""
     STATUS.MAC = mac
-    AP_SSID = "DASH_" .. mac
+    AP_SSID = "DASH_" .. string.sub(mac, -4)
     wlan.hostname(AP_SSID)
     log.info("wlan", "本机 MAC", mac, "AP", AP_SSID)
 
@@ -217,6 +201,10 @@ sys.taskInit(function()
     pcall(refreshCfg)
 
     sys.wait(800)
-    httpsrv.start(80, srv)
+    --httpsrv.start(80, srv)
+    httpsrv.start(80, function(fd, method, uri, headers, body)
+        log.info("httpsrv", method, uri, json.encode(headers), body)
+        return 200, {}, ""
+    end)
     log.info("wlan", "配置页:", AP_URL, "口令:", AP_PASS)
 end)
