@@ -46,7 +46,7 @@ local function randomString(n)
 end
 
 local function apPassword()
-    --local ok, v = pcall(fskv.get, AP_PASS_KEY)
+    local ok, v = pcall(fskv.get, AP_PASS_KEY)
     if ok and type(v) == "string" and #v >= 8 and #v <= 63 then 
         log.info("wlan", "已读出 AP 口令")
         return v
