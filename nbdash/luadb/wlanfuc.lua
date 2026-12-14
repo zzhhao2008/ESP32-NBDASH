@@ -21,7 +21,7 @@ local AP_URL = "http://192.168.4.1/"
 -- AP 口令: 随机生成 + 持久化(16 位, 58 字符表, 无易混字符)
 ------------------------------------------------------------
 local PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-local PW_LEN = 16
+local PW_LEN = 8
 
 local function randomString(n)
     local rnd
@@ -121,7 +121,8 @@ end
 -- 请求处理
 ------------------------------------------------------------
 local function srv(fd, method, uri, headers, body)
-    -- 首页: 优先静态 index.html
+    -- 首页: httpsrv 一般会自动把 "/" 映射到 /luadb/index.html;
+    -- 这里再兜底读一次(固件行为不一致时也能出页面)
     if method == "GET" and (uri == "/" or uri == "/index.html") then
         local page = readPage()
         if page then
@@ -131,7 +132,7 @@ local function srv(fd, method, uri, headers, body)
             }, page
         end
         return 200, { ["Content-Type"] = "text/html; charset=utf-8" },
-            "<h1>NBDASH</h1><p>index.html 未打包进 luadb, 只能用 API 配置</p>"
+            "<h1>NBDASH</h1><p>index.html 没打包进 luadb, 只能用 API 配置</p>"
     end
     if uri == "/favicon.ico" then
         return 204, {}, ""
@@ -191,32 +192,56 @@ end
 
 ------------------------------------------------------------
 -- 启动 AP + HTTP 服务
+--   就是 BYD 版那套最简写法: init → setMode(AP) → createAP → httpsrv.start
+--   (httpsrv 第三个"网络适配器"参数可省, 默认走平台协议栈;
+--    静态页由 httpsrv 自己把 "/" 映射到 /luadb/index.html)
+--   只多了两样: 打印两个调用的返回值 + start 失败时重试(便于定位"拒绝连接")
 ------------------------------------------------------------
 sys.taskInit(function()
     wlan.init()
     local mac = wlan.getMac() or ""
     STATUS.MAC = mac
-    AP_SSID = "DASH_" .. mac
+    AP_SSID = "DASH_" .. string.sub(mac, -4)
     wlan.hostname(AP_SSID)
-    log.info("wlan", "本机 MAC", mac, "AP", AP_SSID)
+    log.info("wlan", "MAC", mac, "AP", AP_SSID)
 
     wlan.setMode(wlan.AP)
     local ok = wlan.createAP(AP_SSID, AP_PASS)
-    local tries = 0
-    while not ok and tries < 3 do
-        tries = tries + 1
-        log.error("wlan", "AP 创建失败, 重试", tries)
-        sys.wait(2000)
-        ok = wlan.createAP(AP_SSID, AP_PASS)
-    end
-    if not ok then
-        log.error("wlan", "AP 创建失败, 手机将无法配置")
-    end
+    log.info("wlan", "createAP", ok, AP_SSID)
+
+    sys.wait(500)
 
     -- AP 信息就绪: 回填屏幕引导页的 SSID / 密钥 / 二维码
     pcall(refreshCfg)
 
-    sys.wait(800)
-    httpsrv.start(80, srv)
-    log.info("wlan", "配置页:", AP_URL, "口令:", AP_PASS)
+    -- 两行诊断: AP 网卡地址 + 剩余内存(端口起不来常见就这两条原因)
+    if socket and socket.localIP then
+        log.info("wlan", "AP IP", socket.localIP(socket.LWIP_AP))
+    end
+    if rtos and rtos.meminfo then
+        pcall(function()
+            local m, l = rtos.meminfo(), rtos.meminfo("lua")
+            log.info("wlan", "mem sys", m and (m.used .. "/" .. m.total) or "?",
+                "lua", l and (l.used .. "/" .. l.total) or "?")
+        end)
+    end
+
+    -- httpsrv 起不来就再试几次(端口没监听 = 手机报"拒绝连接")
+    local ret
+    for i = 1, 5 do
+        ok, ret = pcall(httpsrv.start, 80, srv)
+        log.info("wlan", "httpsrv.start", ok, ret, "try", i)
+        if ok and ret ~= false then
+            break
+        end
+        sys.wait(1000)
+    end
+
+    if ok and ret ~= false then
+        setStatus("等待手机配置")
+        log.info("wlan", "配置页就绪 http://192.168.4.1/")
+    else
+        setStatus("配置服务启动失败")
+        log.error("wlan", "httpsrv 启动失败, 手机将无法打开配置页")
+    end
 end)

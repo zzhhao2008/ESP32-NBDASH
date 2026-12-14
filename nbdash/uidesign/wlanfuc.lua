@@ -20,7 +20,7 @@ local AP_URL = "http://192.168.4.1/"
 ------------------------------------------------------------
 -- AP 口令: 随机生成 + 持久化(16 位, 58 字符表, 无易混字符)
 ------------------------------------------------------------
-local PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+local PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 local PW_LEN = 8
 
 local function randomString(n)
@@ -46,13 +46,14 @@ local function randomString(n)
 end
 
 local function apPassword()
-    local ok, v = pcall(fskv.get, AP_PASS_KEY)
-    if ok and type(v) == "string" and #v >= 12 and #v <= 63 then
+    --local ok, v = pcall(fskv.get, AP_PASS_KEY)
+    if ok and type(v) == "string" and #v >= 8 and #v <= 63 then 
+        log.info("wlan", "已读出 AP 口令")
         return v
     end
     local p = randomString(PW_LEN)
     pcall(fskv.set, AP_PASS_KEY, p)
-    log.info("wlan", "已生成新的 AP 口令(16 位)")
+    log.info("wlan", "已生成新的 AP 口令")
     return p
 end
 
@@ -121,6 +122,10 @@ end
 -- 请求处理
 ------------------------------------------------------------
 local function srv(fd, method, uri, headers, body)
+    if uri == "/favicon.ico" then
+        return 204, {}, ""
+    end
+
     local pathArr = split(uri, "/")
     local cmd = pathArr[2]
     if cmd == nil then
@@ -182,29 +187,45 @@ sys.taskInit(function()
     STATUS.MAC = mac
     AP_SSID = "DASH_" .. string.sub(mac, -4)
     wlan.hostname(AP_SSID)
-    log.info("wlan", "本机 MAC", mac, "AP", AP_SSID)
+    log.info("wlan", "MAC", mac, "AP", AP_SSID)
 
     wlan.setMode(wlan.AP)
     local ok = wlan.createAP(AP_SSID, AP_PASS)
-    local tries = 0
-    while not ok and tries < 3 do
-        tries = tries + 1
-        log.error("wlan", "AP 创建失败, 重试", tries)
-        sys.wait(2000)
-        ok = wlan.createAP(AP_SSID, AP_PASS)
-    end
-    if not ok then
-        log.error("wlan", "AP 创建失败, 手机将无法配置")
-    end
+    log.info("wlan", "createAP", ok, AP_SSID)
+
+    sys.wait(500)
 
     -- AP 信息就绪: 回填屏幕引导页的 SSID / 密钥 / 二维码
     pcall(refreshCfg)
 
-    sys.wait(800)
-    --httpsrv.start(80, srv)
-    httpsrv.start(80, function(fd, method, uri, headers, body)
-        log.info("httpsrv", method, uri, json.encode(headers), body)
-        return 200, {}, ""
-    end)
-    log.info("wlan", "配置页:", AP_URL, "口令:", AP_PASS)
+    -- 两行诊断: AP 网卡地址 + 剩余内存(端口起不来常见就这两条原因)
+    if socket and socket.localIP then
+        log.info("wlan", "AP IP", socket.localIP(socket.LWIP_AP))
+    end
+    if rtos and rtos.meminfo then
+        pcall(function()
+            local m, l = rtos.meminfo(), rtos.meminfo("lua")
+            log.info("wlan", "mem sys", m and (m.used .. "/" .. m.total) or "?",
+                "lua", l and (l.used .. "/" .. l.total) or "?")
+        end)
+    end
+
+    -- httpsrv 起不来就再试几次(端口没监听 = 手机报"拒绝连接")
+    local ret
+    for i = 1, 5 do
+        ok, ret = pcall(httpsrv.start, 80, srv)
+        log.info("wlan", "httpsrv.start", ok, ret, "try", i)
+        if ok and ret ~= false then
+            break
+        end
+        sys.wait(1000)
+    end
+
+    if ok and ret ~= false then
+        setStatus("等待手机配置")
+        log.info("wlan", "配置页就绪 http://192.168.4.1/")
+    else
+        setStatus("配置服务启动失败")
+        log.error("wlan", "httpsrv 启动失败, 手机将无法打开配置页")
+    end
 end)
