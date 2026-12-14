@@ -3,14 +3,18 @@
 -- 视觉语言与 bydble/uidesign 一致: 左侧大环 + 右侧指标磁贴
 --   顶栏  左: 连接状态          右: 档位(数字, 0 档显示 A; 锁车显示 P)
 --   左侧  168px 速度环(240°, 开口朝下, 有底槽) + 56px JBM56 车速
---         + km/h + 环内下方行驶状态; 环下 功率条 + 功率文本
+--         + 车速数字下方的 km/h + 环内下方行驶状态; 环下 功率条 + 功率文本
 --   右侧  续航(+里程) / 电压 两枚磁贴 + 电量主视觉(56px % + 电量条 + 骑行时长)
 --
 -- 动效(取自 pmodeui / uidev):
 --   ① 环内粒子: canvas 粒子从车速数字后方四散, 密度/速度/亮度随车速(uidev)
+--      画布底每帧填成页面底色(不是黑色), 所以看不到"黑方块"
 --   ② 数值平滑: 车速/功率/电量逐帧指数缓动, 30fps 循环驱动(uidev)
 --   ③ 高速红字闪烁 3.5Hz + 环色分级(uidev)
 --   ④ 整屏滑入 + 淡入入场, 用常驻 lv_anim 模板(pmodeui, 避免 registry 泄漏)
+--   ⑤ 锁车画面: 左侧小锁 + 右侧车模, 其余控件全隐藏(pmodeui 的车辆动画)
+--      锁车 = 仪表淡出 → 小锁正中浮现 → 小锁滑到左侧 + 车辆进场
+--      解锁 = 车辆退场 + 小锁滑到正中消失 → 仪表淡入
 --
 -- 暴露给 main.lua: buildUI / updateDash / dashClear / dashShow / setSta / uiTick
 ------------------------------------------------------------
@@ -28,8 +32,8 @@ local C = {
     dim = 0x74848f,
     accent = 0x00c896,
     amber = 0xf5a623,
-    green = 0x36c26e, -- 驱动功率
-    orange = 0xff9f43, -- 动能回收
+    green = 0x36c26e, -- 动能回收(回充, 绿色=省电)
+    orange = 0xff9f43, -- 驱动(放电, 橙色=耗电)
     red = 0xe0555a,
     stale = 0x3c4a57, -- 离线/锁车时的环
     spark = 0xc6f5e6, -- 粒子
@@ -48,15 +52,34 @@ F.jbm56 = lvgl.font_load("/luadb/JBM56.bin") or F.z22
 ------------------------------------------------------------
 local RING_X, RING_Y, RING_SZ, RING_W = 6, 24, 168, 12
 local SPD_DY = -12 -- 大号车速相对环心的纵向偏移
-local UNIT_DY = 12 -- "km/h" 相对车速中线的纵向偏移
-local STATE_DY = 29 -- 行驶状态相对环心的纵向偏移
-local PBAR_X, PBAR_Y, PBAR_W, PBAR_H = 30, 190, 120, 6
-local PWR_DY = 104 -- 功率文本相对环心的纵向偏移
+local UNIT_DY = 18 -- "km/h" 相对环心的纵向偏移(正数=落到数字下方)
+local STATE_DY = 37 -- 行驶状态相对环心的纵向偏移(给 km/h 让位后略下移)
+local PBAR_X, PBAR_Y, PBAR_W, PBAR_H = 30, 187, 120, 10
+local PWR_DY = 106 -- 功率文本相对环心的纵向偏移
 local TILE_X, TILE_W = 186, 128
-local T_R_Y, T_V_Y, T_B_Y = 20, 70, 120 -- 续航/电压/电量 磁贴顶部 y
-local T_H, T_B_H = 46, 108
+local T_R_Y, T_V_Y, T_B_Y = 20, 75, 130 -- 续航/电压/电量 磁贴顶部 y
+local T_H, T_B_H = 49, 102
 local CAP_X, CAP_Y = 10, 6
 local VAL_X, VAL_Y = 10, 20
+local BAT_DY = 22 -- 电量 56px 大数字相对磁贴顶部的偏移
+local BBAR_DY = -8 -- 电量条相对磁贴底边的偏移(负数=往上收)
+
+------------------------------------------------------------
+-- 锁车场景(左侧白色小锁 + 右侧车模) 与 车辆进出动画
+--   锁车: 仪表淡出 → 小锁在屏幕正中浮现 → 小锁滑到左侧 + 车辆从右侧进场
+--   解锁: 车辆原路退出 + 小锁滑到正中后消失 → 仪表淡入
+------------------------------------------------------------
+local CAR_IMG = "/luadb/car.png" -- 车模 294x200(浅色车壳, 取自 pmodeui/car_nz.png), PNG 带透明底
+local LOCK_IMG = "/luadb/lock.png" -- 小锁 40x52(白色, previews/_gen_lock.py 生成)
+local CAR_X, CAR_Y = 120, 20 -- 停留位(图右半截在屏幕外, 只露车身)
+local CAR_OFF_X = 320 -- 场外: 图左边缘贴住屏幕右边界
+local LOCK_W, LOCK_H = 40, 52 -- 小锁位图尺寸(与 lock.png 一致, 只用于算正中位)
+local LOCK_X = 44 -- 左侧停靠位(与 pmodeui 的 "P" 同一条竖线)
+local LOCK_CX = (320 - LOCK_W) / 2 -- 屏幕水平正中
+local LOCK_CY = (240 - LOCK_H) / 2 -- 屏幕垂直居中
+local CAR_IN_MS, CAR_OUT_MS = 520, 460 -- 车辆进场 / 离场
+local LOCK_MOVE_MS, LOCK_FADE_MS = 400, 200 -- 小锁横移 / 浮现·消失
+local DASH_FADE_MS = 260 -- 仪表整体淡入淡出
 
 local SPEED_MAX = 80 -- 环量程 km/h(超出按满环画)
 local BLINK_SPEED = 62 -- 超过该车速: 数字红色闪烁(3.5Hz)
@@ -70,6 +93,22 @@ local POWER_MAX = 3000 -- 功率条量程 W
 ------------------------------------------------------------
 local FX_W, FX_H, FX_X, FX_Y = 176, 176, 2, 20
 local FX_CX, FX_CY = RING_X + RING_SZ / 2 - FX_X, RING_Y + RING_SZ / 2 - FX_Y
+
+------------------------------------------------------------
+-- 画布底色
+--   canvas 是一块不透明位图, 每帧 clear(0) 会在环内留下一块纯黑方块
+--   (黑 ≠ 页面底色 0x0b1015)。zbuff:clear 只能填单字节, 而 16 位真彩色
+--   是双字节, 所以要么让 LVGL 自己把底色画进去再读回来(见 probePattern),
+--   要么按 lv_color_t.full 的字节序拼(bgPattern)。整块只是逐行 memcpy,
+--   比逐像素快, 图形上完全看不出画布边界。
+------------------------------------------------------------
+local FILL_ROWS = 16 -- 一次写入多少行(176 / 16 = 11 次铺满)
+
+-- 兜底: lvgl.color_hex 返回 lv_color_t.full, 内存里就是 [低字节, 高字节]
+local function bgPattern()
+    local c = lvgl.color_hex(C.bg)
+    return string.char(c % 256, math.floor(c / 256) % 256)
+end
 
 local P = {
     spawnMin = 8, spawnMax = 44, -- 每秒生成数(随车速)
@@ -219,7 +258,13 @@ local g = {
     lastPwrTxt = "",
     lastBatTxt = "",
     fxOn = false,
-    fxAcc = 0
+    fxAcc = 0,
+    fillPat = nil, -- 画布底色字节串(见 probePattern)
+    fillOK = false, -- 能否用 write 铺底色(否则退回 clear(0))
+    scene = "none", -- "none" 等遥测 / "dash" 仪表 / "lock" 锁车画面(小锁+车)
+    sceneBusy = false, -- 场景切换动画播放中(忽略新请求)
+    lockKnown = false, -- 是否已经知道锁车状态(第一份遥测之后)
+    carFirst = true -- 第一份快照只落位, 不播动画
 }
 
 local parts = {}
@@ -268,6 +313,27 @@ local function drawLine(cv, x1, y1, x2, y2, w, opa)
     dsc.width = wi
     dsc.opa = op
     lvgl.canvas_draw_line(cv, pts, 2, dsc)
+end
+
+-- 让 LVGL 自己把"页面底色"画进画布, 再把写下的一两个字节原样读回来:
+-- 这样既不用猜 RGB565 的字节序, 也不受 LV_COLOR_16_SWAP 配置影响。
+-- 失败(没 toStr / 画不出来)就退回 bgPattern。
+local function probePattern(buf, cv)
+    local ok, s = pcall(function()
+        buf:clear(0)
+        dsc.color = lvgl.color_hex(C.bg)
+        dsc.width = 1
+        dsc.opa = 255
+        pts[1][1], pts[1][2] = 0, 0
+        pts[2][1], pts[2][2] = 3, 0
+        lvgl.canvas_draw_line(cv, pts, 2, dsc)
+        return buf:toStr(0, 2)
+    end)
+    if ok and type(s) == "string" and #s == 2 and s ~= "\0\0" then
+        return s
+    end
+    log.warn("nbdash", "画布底色取样失败, 退回按 color_hex 拼")
+    return bgPattern()
 end
 
 local function edgeFade(x, y)
@@ -390,6 +456,45 @@ local function mkSlider(obj)
     end
 end
 
+-- 通用"横移 + 透明度"补间(车辆进出用): 返回 run(x0, x1, o0, o1, ms, path)
+local function mkTween(obj, y)
+    local tpl = lvgl.anim_create()
+    local st = { x0 = 0, x1 = 0, o0 = 0, o1 = 0 }
+    lvgl.anim_set_var(tpl, obj)
+    lvgl.anim_set_exec_cb(tpl, function(_, v)
+        local t = v / 1000
+        lvgl.obj_set_pos(obj, math.floor(st.x0 + (st.x1 - st.x0) * t + 0.5), y)
+        lvgl.obj_set_style_local_opa_scale(obj, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT,
+            math.floor(st.o0 + (st.o1 - st.o0) * t + 0.5))
+    end)
+    return function(x0, x1, o0, o1, ms, path)
+        st.x0, st.x1, st.o0, st.o1 = x0, x1, o0, o1
+        lvgl.obj_set_pos(obj, x0, y)
+        lvgl.obj_set_style_local_opa_scale(obj, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, o0)
+        lvgl.anim_set_values(tpl, 0, 1000)
+        lvgl.anim_set_time(tpl, ms or 500)
+        lvgl.anim_set_path_str(tpl, path or "ease_out")
+        lvgl.anim_start(tpl)
+    end
+end
+
+------------------------------------------------------------
+-- 粒子画布擦除(把整块涂成页面底色, 而不是黑色)
+------------------------------------------------------------
+local function clearCanvas()
+    if ui.buf == nil then
+        return
+    end
+    if g.fillOK then
+        ui.buf:seek(0)
+        for _ = 1, FX_H / FILL_ROWS do
+            ui.buf:write(g.fillPat)
+        end
+    else
+        ui.buf:clear(0)
+    end
+end
+
 ------------------------------------------------------------
 -- build: 创建全部组件
 ------------------------------------------------------------
@@ -409,6 +514,18 @@ function buildUI()
     ui.cont = cont
     ui.contSlide = mkSlider(cont)
     ui.elems[1] = cont
+
+    -- 仪表层: 所有读数控件挂这里, 锁车时整层藏起来(只留小锁 + 车模)
+    local dash = lvgl.cont_create(cont, nil)
+    lvgl.obj_set_size(dash, 320, 240)
+    lvgl.obj_set_pos(dash, 0, 0)
+    lvgl.obj_set_style_local_pad_all(dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_radius(dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_bg_opa(dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
+    lvgl.obj_set_style_local_border_width(dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    ui.dash = dash
+    ui.dashFade = mkTween(dash, 0) -- 只用来淡入淡出(x 恒为 0)
+    host = dash
 
     -- 顶栏: 左连接状态 / 右档位
     ui.sta = lvgl.label_create(host, nil)
@@ -430,6 +547,13 @@ function buildUI()
         lvgl.canvas_set_buffer(cv, buf, FX_W, FX_H, CF_TRUE_COLOR)
         lvgl.obj_set_pos(cv, FX_X, FX_Y)
         ui.buf, ui.cv, g.fxOn = buf, cv, true
+        -- 每帧把画布涂成页面底色, 环内不会出现黑色方块
+        g.fillPat = string.rep(probePattern(buf, cv), FX_W * FILL_ROWS)
+        g.fillOK = (type(buf.write) == "function")
+        if not g.fillOK then
+            log.warn("nbdash", "zbuff 无 write 接口, 粒子画布底色退回黑色")
+        end
+        clearCanvas() -- 取样画了两颗像素, 顺手把整块涂成底色
     else
         log.error("nbdash", "粒子 canvas 内存申请失败, 关闭粒子特效")
     end
@@ -438,18 +562,19 @@ function buildUI()
     ui.trk = mkArc(100, C.track)
     ui.arc = mkArc(0, C.accent)
 
-    -- 环内: 大号车速 + km/h + 行驶状态
+    -- 环内: 大号车速 + 下方的 km/h + 行驶状态
     ui.spd = lvgl.label_create(host, nil)
     lvgl.label_set_text(ui.spd, "--")
     setFont(ui.spd, F.jbm56)
     setColor(ui.spd, C.text)
     lvgl.obj_align(ui.spd, ui.arc, lvgl.ALIGN_CENTER, 0, SPD_DY)
 
+    -- km/h 落到数字正下方: 对齐环心(与 JBM56 行高无关), 12px 弱化
     ui.unit = lvgl.label_create(host, nil)
     lvgl.label_set_text(ui.unit, "km/h")
-    setFont(ui.unit, F.z16)
+    setFont(ui.unit, F.z12)
     setColor(ui.unit, C.dim)
-    lvgl.obj_align(ui.unit, ui.spd, lvgl.ALIGN_OUT_RIGHT_MID, 2, UNIT_DY)
+    lvgl.obj_align(ui.unit, ui.arc, lvgl.ALIGN_CENTER, 0, UNIT_DY)
 
     ui.state = lvgl.label_create(host, nil)
     lvgl.label_set_text(ui.state, "")
@@ -464,10 +589,10 @@ function buildUI()
     lvgl.bar_set_range(pbar, 0, POWER_MAX)
     lvgl.bar_set_value(pbar, 0, lvgl.ANIM_OFF)
     lvgl.obj_set_style_local_bg_color(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
-    lvgl.obj_set_style_local_radius(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 3)
+    lvgl.obj_set_style_local_radius(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, PBAR_H / 2)
     lvgl.obj_set_style_local_border_width(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 0)
     lvgl.obj_set_style_local_pad_all(pbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 0)
-    lvgl.obj_set_style_local_radius(pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, 3)
+    lvgl.obj_set_style_local_radius(pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, PBAR_H / 2)
     lvgl.obj_set_style_local_bg_color(pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     ui.pbar = pbar
 
@@ -498,7 +623,7 @@ function buildUI()
     lvgl.label_set_text(ui.vBat, "--")
     setFont(ui.vBat, F.jbm56)
     setColor(ui.vBat, C.text)
-    lvgl.obj_align(ui.vBat, tb, lvgl.ALIGN_IN_TOP_LEFT, 9, 30)
+    lvgl.obj_align(ui.vBat, tb, lvgl.ALIGN_IN_TOP_LEFT, 9, BAT_DY)
     ui.vBatUnit = lvgl.label_create(host, nil)
     lvgl.label_set_text(ui.vBatUnit, "%")
     setFont(ui.vBatUnit, F.z16)
@@ -509,7 +634,7 @@ function buildUI()
     lvgl.obj_set_size(bbar, 108, 6)
     lvgl.bar_set_range(bbar, 0, 100)
     lvgl.bar_set_value(bbar, 0, lvgl.ANIM_OFF)
-    lvgl.obj_align(bbar, tb, lvgl.ALIGN_IN_TOP_LEFT, 10, 100)
+    lvgl.obj_align(bbar, tb, lvgl.ALIGN_IN_BOTTOM_LEFT, 10, BBAR_DY) -- 贴磁贴底边, 磁贴变高变矮都不动
     lvgl.obj_set_style_local_bg_color(bbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
     lvgl.obj_set_style_local_radius(bbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 3)
     lvgl.obj_set_style_local_border_width(bbar, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, 0)
@@ -517,6 +642,33 @@ function buildUI()
     lvgl.obj_set_style_local_radius(bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, 3)
     lvgl.obj_set_style_local_bg_color(bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.accent))
     ui.bbar = bbar
+
+    -- 锁车场景层: 白色小锁(位图) + 车模(建在仪表层之后 → z 序压在仪表之上)
+    host = cont
+    local lock = lvgl.img_create(host, nil)
+    lvgl.img_set_src(lock, LOCK_IMG)
+    lvgl.obj_set_pos(lock, LOCK_X, LOCK_CY)
+    ui.lock = lock
+    ui.lockRun = mkTween(lock, LOCK_CY)
+
+    local car = lvgl.img_create(host, nil)
+    lvgl.img_set_src(car, CAR_IMG)
+    lvgl.obj_set_pos(car, CAR_OFF_X, CAR_Y)
+    lvgl.obj_set_style_local_opa_scale(car, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_hidden(car, true)
+    ui.car = car
+    ui.carRun = mkTween(car, CAR_Y)
+
+    -- 开机先摆"锁车画面"(小锁 + 车模): 避免连接前的黑屏;
+    -- 第一份遥测若已解锁, 会播"车骑走 + 小锁消失 → 仪表亮起"
+    lvgl.obj_set_hidden(dash, true)
+    lvgl.obj_set_pos(car, CAR_X, CAR_Y)
+    lvgl.obj_set_style_local_opa_scale(car, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+    lvgl.obj_set_hidden(car, false)
+    lvgl.obj_set_pos(ui.lock, LOCK_X, LOCK_CY)
+    lvgl.obj_set_style_local_opa_scale(ui.lock, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+    lvgl.obj_set_hidden(ui.lock, false)
+    g.scene = "lock"
 
     g.on = true
     return ui
@@ -539,6 +691,110 @@ function setSta(txt, color)
 end
 
 ------------------------------------------------------------
+-- 场景切换(仪表 / 锁车画面)
+--   为什么用 sys.wait 串: 一段 lv_anim 只能表达一次补间, "先…再…"用 task
+--   串起来最直观; 每段补间都用常驻模板(见 mkTween), 不产生闭包垃圾。
+------------------------------------------------------------
+local function carSnap(x, opa)
+    lvgl.obj_set_pos(ui.car, x, CAR_Y)
+    lvgl.obj_set_style_local_opa_scale(ui.car, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, opa)
+end
+
+local function lockSnap(x, opa)
+    lvgl.obj_set_pos(ui.lock, x, LOCK_CY)
+    lvgl.obj_set_style_local_opa_scale(ui.lock, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, opa)
+end
+
+-- 直接落到某个场景, 不播动画(开机第一帧 / 断链后状态跳变 / 从配置页回来)
+local function sceneSet(name)
+    g.scene = name
+    if name == "lock" then
+        lvgl.obj_set_hidden(ui.dash, true)
+        lvgl.obj_set_hidden(ui.car, false)
+        lvgl.obj_set_hidden(ui.lock, false)
+        carSnap(CAR_X, 255)
+        lockSnap(LOCK_X, 255)
+    elseif name == "dash" then
+        lvgl.obj_set_hidden(ui.car, true)
+        lvgl.obj_set_hidden(ui.lock, true)
+        lvgl.obj_set_style_local_opa_scale(ui.dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+        lvgl.obj_set_hidden(ui.dash, false)
+    else -- "none": 两层都不显示(开机等遥测 / 退到配置页)
+        lvgl.obj_set_hidden(ui.dash, true)
+        lvgl.obj_set_hidden(ui.car, true)
+        lvgl.obj_set_hidden(ui.lock, true)
+    end
+end
+
+-- 锁车: 仪表淡出 → 小锁在正中浮现 → 小锁滑到左侧 + 车辆从右侧进场
+local function playLock()
+    sys.taskInit(function()
+        if g.scene == "dash" then
+            ui.dashFade(0, 0, 255, 0, DASH_FADE_MS) -- 仪表整体淡出
+            sys.wait(DASH_FADE_MS + 30)
+            lvgl.obj_set_hidden(ui.dash, true)
+        end
+        g.scene = "lock"
+        lvgl.obj_set_hidden(ui.lock, false)
+        lockSnap(LOCK_CX, 0)
+        ui.lockRun(LOCK_CX, LOCK_CX, 0, 255, LOCK_FADE_MS) -- ① 正中浮现
+        sys.wait(LOCK_FADE_MS + 40)
+        ui.lockRun(LOCK_CX, LOCK_X, 255, 255, LOCK_MOVE_MS) -- ② 滑到左侧
+        lvgl.obj_set_hidden(ui.car, false)
+        carSnap(CAR_OFF_X, 0)
+        ui.carRun(CAR_OFF_X, CAR_X, 0, 255, CAR_IN_MS) -- ③ 车辆同时进场
+        sys.wait(CAR_IN_MS + 60)
+        carSnap(CAR_X, 255) -- 落位校正(动画最后一帧可能差 1px)
+        lockSnap(LOCK_X, 255)
+        g.sceneBusy = false
+    end)
+end
+
+-- 解锁: 车辆原路退出 + 小锁滑到正中后消失 → 仪表淡入
+local function playUnlock()
+    sys.taskInit(function()
+        g.scene = "dash" -- 提前置位: uiTick 立刻恢复仪表刷新, 淡入时数值已是最新
+        lvgl.obj_set_hidden(ui.car, false)
+        ui.carRun(CAR_X, CAR_OFF_X, 255, 0, CAR_OUT_MS) -- ① 车辆退出
+        ui.lockRun(LOCK_X, LOCK_CX, 255, 255, LOCK_MOVE_MS) -- ② 小锁滑到正中
+        sys.wait(LOCK_MOVE_MS + 40)
+        ui.lockRun(LOCK_CX, LOCK_CX, 255, 0, LOCK_FADE_MS) -- ③ 到中间后消失
+        sys.wait(LOCK_FADE_MS + 40)
+        lvgl.obj_set_hidden(ui.lock, true)
+        if CAR_OUT_MS > LOCK_MOVE_MS + LOCK_FADE_MS then
+            sys.wait(CAR_OUT_MS - LOCK_MOVE_MS - LOCK_FADE_MS + 60)
+        end
+        lvgl.obj_set_hidden(ui.car, true)
+        carSnap(CAR_X, 255) -- 车归位藏着, 下次锁车从这里出场
+        lockSnap(LOCK_X, 255)
+        lvgl.obj_set_style_local_opa_scale(ui.dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+        lvgl.obj_set_hidden(ui.dash, false)
+        ui.dashFade(0, 0, 0, 255, DASH_FADE_MS) -- ④ 仪表淡入
+        sys.wait(DASH_FADE_MS + 40)
+        lvgl.obj_set_style_local_opa_scale(ui.dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+        g.sceneBusy = false
+    end)
+end
+
+-- 对外入口: 切到锁车画面 / 回仪表画面(动画未播完时忽略新请求, 避免来回抽搐)
+function carFx(kind)
+    if not g.on or g.sceneBusy or ui.car == nil then
+        return false
+    end
+    local locked = (kind == "lock")
+    if (g.scene == "lock") == locked then
+        return false -- 已经是这一幕
+    end
+    g.sceneBusy = true
+    if locked then
+        playLock()
+    else
+        playUnlock()
+    end
+    return true
+end
+
+------------------------------------------------------------
 -- 仪表盘显隐 + 入场动画
 ------------------------------------------------------------
 function dashShow(on)
@@ -554,13 +810,22 @@ function dashShow(on)
     end
     if g.on then
         if g.fxOn then
-            ui.buf:clear(0)
+            clearCanvas()
         end
         parts = {}
         g.fxAcc = 0
         if not was then
             ui.contSlide(56, 0, 520) -- 从右侧滑入 + 淡入
+            -- 场景: 已知状态直接落位(从配置页回来不用再演一遍);
+            -- 未知(刚开机)先摆锁车画面, 等第一份遥测决定"解锁亮仪表"还是"继续锁着"
+            if g.lockKnown then
+                sceneSet(g.locked and "lock" or "dash")
+            else
+                sceneSet("lock")
+            end
         end
+    else
+        sceneSet("none")
     end
 end
 
@@ -577,7 +842,20 @@ function updateDash(info)
     else
         g.batValid = false
     end
-    g.locked = info.locked and true or false
+    -- 锁车状态跳变 → 锁车画面/仪表切换(见 carFx)
+    local locked = info.locked and true or false
+    local lockChanged = (locked ~= g.locked)
+    g.locked = locked
+    if g.carFirst then
+        g.carFirst = false
+        g.lockKnown = true
+        -- 开机/重连后的第一份遥测: 和当前画面不一致就切片(解锁 → 车骑走, 仪表亮起)
+        if (g.scene == "lock") ~= locked then
+            carFx(locked and "lock" or "unlock")
+        end
+    elseif lockChanged then
+        carFx(locked and "lock" or "unlock")
+    end
 
     -- 档位: 直接显示数字(0 档 = A); 锁车(= P 档) 显示 P
     local gearTxt
@@ -621,9 +899,9 @@ function updateDash(info)
     lvgl.label_set_text(ui.vCur, cur and string.format("%.1fA", cur) or "")
     local ccol = C.dim
     if cur and cur > 0.5 then
-        ccol = C.green
+        ccol = C.orange -- 放电(驱动)
     elseif cur and cur < -0.5 then
-        ccol = C.orange
+        ccol = C.green -- 回充
     end
     setColor(ui.vCur, ccol)
     realignSub(ui.vCur, ui.tv)
@@ -645,6 +923,7 @@ function dashClear(msg)
     g.spdT, g.spd, g.pwT, g.pw = 0, 0, 0, 0
     g.prevSpd, g.accel, g.boost = 0, 0, false
     g.locked = false
+    g.carFirst = true -- 断链后的第一份快照只同步状态, 不播车辆动画
     g.blinkT = 0
     resetCache()
     lvgl.arc_set_value(ui.arc, 0)
@@ -654,7 +933,7 @@ function dashClear(msg)
     lvgl.label_set_text(ui.spd, "--")
     setColor(ui.spd, C.dim)
     lvgl.obj_align(ui.spd, ui.arc, lvgl.ALIGN_CENTER, 0, SPD_DY)
-    lvgl.obj_align(ui.unit, ui.spd, lvgl.ALIGN_OUT_RIGHT_MID, 2, UNIT_DY)
+    lvgl.obj_align(ui.unit, ui.arc, lvgl.ALIGN_CENTER, 0, UNIT_DY)
     lvgl.label_set_text(ui.pwr, "--")
     setColor(ui.pwr, C.dim)
     lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, PWR_DY)
@@ -677,7 +956,7 @@ function dashClear(msg)
     g.bat, g.batT, g.batValid = 0, 0, false
     lvgl.label_set_text(ui.vBat, "--")
     setColor(ui.vBat, C.dim)
-    lvgl.obj_align(ui.vBat, ui.tb, lvgl.ALIGN_IN_TOP_LEFT, 9, 30)
+    lvgl.obj_align(ui.vBat, ui.tb, lvgl.ALIGN_IN_TOP_LEFT, 9, BAT_DY)
     lvgl.obj_set_hidden(ui.vBatUnit, true)
     lvgl.bar_set_value(ui.bbar, 0, lvgl.ANIM_OFF)
     lvgl.obj_set_style_local_bg_color(ui.bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
@@ -806,6 +1085,9 @@ function uiTick(dt)
     if ui.arc == nil or not g.on or g.stale then
         return
     end
+    if g.scene ~= "dash" then
+        return -- 锁车画面/开机空场: 仪表不可见, 不必逐帧算粒子与缓动
+    end
 
     -- 指数缓动(帧率无关): 车速快 / 功率中 / 电量慢
     g.spd = g.spd + (g.spdT - g.spd) * (1 - math.exp(-dt * 11))
@@ -837,7 +1119,7 @@ function uiTick(dt)
     if txt ~= g.lastSpdTxt then
         lvgl.label_set_text(ui.spd, txt)
         lvgl.obj_align(ui.spd, ui.arc, lvgl.ALIGN_CENTER, 0, SPD_DY)
-        lvgl.obj_align(ui.unit, ui.spd, lvgl.ALIGN_OUT_RIGHT_MID, 2, UNIT_DY)
+        lvgl.obj_align(ui.unit, ui.arc, lvgl.ALIGN_CENTER, 0, UNIT_DY)
         g.lastSpdTxt = txt
     end
     local c
@@ -856,13 +1138,13 @@ function uiTick(dt)
         g.lastSpdColor = c
     end
 
-    -- 功率条 + 功率文本
+    -- 功率条 + 功率文本(驱动=橙, 动能回收=绿)
     local w = math.floor(g.pw + 0.5)
     local wc, wtxt = C.dim, "0 W"
     if w > 5 then
-        wc, wtxt = C.green, string.format("%d W", w)
+        wc, wtxt = C.orange, string.format("%d W", w)
     elseif w < -5 then
-        wc, wtxt = C.orange, string.format("回收 %d W", -w)
+        wc, wtxt = C.green, string.format("回收 %d W", -w)
     end
     local bv = clamp(math.abs(w), 0, POWER_MAX)
     if bv ~= g.lastBarV then
@@ -885,7 +1167,7 @@ function uiTick(dt)
     local btxt = g.batValid and string.format("%d", bt) or "--"
     if btxt ~= g.lastBatTxt then
         lvgl.label_set_text(ui.vBat, btxt)
-        lvgl.obj_align(ui.vBat, ui.tb, lvgl.ALIGN_IN_TOP_LEFT, 9, 30)
+        lvgl.obj_align(ui.vBat, ui.tb, lvgl.ALIGN_IN_TOP_LEFT, 9, BAT_DY)
         lvgl.obj_align(ui.vBatUnit, ui.vBat, lvgl.ALIGN_OUT_RIGHT_MID, 2, 14)
         lvgl.obj_set_hidden(ui.vBatUnit, not g.batValid)
         g.lastBatTxt = btxt
@@ -920,7 +1202,7 @@ function uiTick(dt)
         local pk = clamp(g.spd / 70, 0, 1)
         if pk > 0.02 or #parts > 0 then
             stepParticles(dt, pk)
-            ui.buf:clear(0)
+            clearCanvas() -- 涂页面底色(memset/逐行拷贝), 环内不再是黑方块
             drawParticles(ui.cv)
         end
     end

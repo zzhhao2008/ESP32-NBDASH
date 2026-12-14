@@ -34,6 +34,9 @@
   #stage.enter { animation: enter .55s cubic-bezier(.22,.85,.3,1) both; }
   @keyframes enter { from { opacity: 0; transform: translateX(56px); } }
 
+  /* 仪表层: 锁车时整层淡出(只留小锁 + 车模) */
+  #dash { position: absolute; inset: 0; opacity: 1; }
+
   /* 顶栏 */
   .sta { position: absolute; left: 7px; top: 2px; font-size: 12px; line-height: 16px; color: var(--dim); }
   .gear { position: absolute; right: 8px; top: 0px; font-size: 16px; line-height: 20px; color: var(--text); }
@@ -43,18 +46,19 @@
 
   /* 速度环 */
   #ring { position: absolute; left: 6px; top: 24px; }
-  #spd { position: absolute; left: 6px; top: 68px; width: 168px; height: 56px;
-         display: flex; align-items: baseline; justify-content: center; }
+  /* 大号车速 + 数字正下方的 km/h */
+  #spd { position: absolute; left: 6px; top: 64px; width: 168px; text-align: center; }
   #spd span { font-size: 56px; line-height: 56px; letter-spacing: -1px; color: var(--text); transition: color .2s; }
-  #spd em { font-style: normal; font-size: 16px; line-height: 16px; color: var(--dim); margin-left: 3px; }
-  #state { position: absolute; left: 6px; top: 128px; width: 168px; text-align: center;
+  #spd em { display: block; font-style: normal; font-size: 12px; line-height: 14px;
+            margin-top: -2px; color: var(--dim); }
+  #state { position: absolute; left: 6px; top: 136px; width: 168px; text-align: center;
            font-size: 16px; line-height: 18px; color: var(--dim); }
 
-  /* 功率 */
-  #pbar { position: absolute; left: 30px; top: 190px; width: 120px; height: 6px;
-          background: var(--track); border-radius: 3px; overflow: hidden; }
-  #pbar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--green); }
-  #pwr { position: absolute; left: 6px; top: 204px; width: 168px; text-align: center;
+  /* 功率: 驱动=橙, 动能回收=绿 */
+  #pbar { position: absolute; left: 30px; top: 187px; width: 120px; height: 10px;
+          background: var(--track); border-radius: 5px; overflow: hidden; }
+  #pbar i { display: block; height: 100%; width: 0; border-radius: 5px; background: var(--orange); }
+  #pwr { position: absolute; left: 6px; top: 202px; width: 168px; text-align: center;
          font-size: 22px; line-height: 24px; color: var(--text); }
 
   /* 右侧磁贴 */
@@ -64,14 +68,19 @@
   .val { position: absolute; left: 10px; top: 20px; font-size: 22px; line-height: 24px; }
   .val small { font-size: 12px; margin-left: 3px; color: var(--dim); }
 
-  .t-r { top: 20px; height: 46px; }
-  .t-p { top: 70px; height: 46px; }
-  .t-b { top: 120px; height: 108px; }
-  .t-b .big { position: absolute; left: 9px; top: 30px; font-size: 56px; line-height: 56px; letter-spacing: -1px; }
+  .t-r { top: 20px; height: 49px; }
+  .t-p { top: 75px; height: 49px; }
+  .t-b { top: 130px; height: 102px; }
+  .t-b .big { position: absolute; left: 9px; top: 22px; font-size: 56px; line-height: 56px; letter-spacing: -1px; }
   .t-b .big em { font-style: normal; font-size: 16px; line-height: 16px; color: var(--dim); margin-left: 2px; }
-  .t-b .bbar { position: absolute; left: 10px; top: 100px; width: 108px; height: 6px;
+  .t-b .bbar { position: absolute; left: 10px; bottom: 8px; width: 108px; height: 6px;
                background: var(--track); border-radius: 3px; overflow: hidden; }
   .t-b .bbar i { display: block; height: 100%; width: 60%; border-radius: 3px; background: var(--accent); }
+
+  /* 锁车画面: 左侧小锁 + 右侧车模(pmodeui 的车辆进场/离场) */
+  #lock { position: absolute; left: 44px; top: 94px; width: 40px; height: 52px; opacity: 1; }
+  #car { position: absolute; left: 320px; top: 20px; width: 294px; height: 200px;
+         opacity: 0; pointer-events: none; }
 
   /* 控件区 */
   #panel { width: 320px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--dim); }
@@ -87,6 +96,7 @@
 </head>
 <body>
 <div id="lcd"><div id="screen"><div id="stage">
+ <div id="dash">
   <div class="sta" id="elSta">· 在线</div>
   <div class="gear" id="elGear">档位 3</div>
 
@@ -116,17 +126,23 @@
   <div class="tile t-b"><div class="cap">电量</div><div class="sub num" id="vRange">续航 42.5km</div>
     <div class="big num"><span id="vBat">78</span><em>%</em></div>
     <div class="bbar"><i id="bBar"></i></div></div>
+ </div>
+
+  <!-- 锁车: 白色小锁(位图, 与固件同一张 lock.png) -->
+  <img id="lock" src="../lock.png" alt="">
+  <img id="car" src="../car.png" alt="">
 </div></div></div>
 
 <div id="panel">
-  <h1>九号车机仪表盘 · 320×240 预览（含粒子/平滑/入场动画）</h1>
+  <h1>九号车机仪表盘 · 320×240 预览（含粒子/平滑/入场/锁车画面切换）</h1>
   <div class="row">
     <button id="bAuto" class="on">自动骑行</button>
     <button id="bAcc">加速</button>
     <button id="bCru">巡航</button>
     <button id="bBrk">刹车回收</button>
     <button id="bIdle">静止</button>
-    <button id="bLock">锁车 (P)</button>
+    <button id="bLock">锁车</button>
+    <button id="bUnlock">解锁</button>
   </div>
   <div class="row"><span>车速</span><input id="spdR" type="range" min="0" max="80" value="36"><span id="spdL" class="num">36</span></div>
 </div>
@@ -188,7 +204,7 @@
     }
   }
   function drawParts() {
-    ctx.clearRect(0, 0, W, H);
+    ctx.clearRect(0, 0, W, H);   /* 画布本身透明, 不会出现黑方块 */
     ctx.strokeStyle = sparkColor;
     for (var i = 0; i < parts.length; i++) {
       var p = parts[i];
@@ -204,6 +220,90 @@
       ctx.beginPath(); ctx.moveTo(xh, yh); ctx.lineTo(p.x, p.y); ctx.stroke();
     }
     ctx.globalAlpha = 1;
+  }
+
+  /* ---------------- 场景: 仪表 / 锁车画面(小锁 + 车模) ----------------
+     锁车 = 仪表淡出 → 小锁正中浮现 → 小锁滑到左侧 + 车模进场
+     解锁 = 车模退场 + 小锁滑到正中消失 → 仪表淡入
+     时序与 ui.lua 的 CAR_IN_MS / LOCK_MOVE_MS / DASH_FADE_MS 保持一致。 */
+  var dashEl = $("dash"), lockEl = $("lock"), carEl = $("car");
+  var LOCK_X = 44, LOCK_CX = 140, CAR_X = 120, CAR_OFF = 320;
+  var LOCK_MOVE = 400, LOCK_FADE = 200, DASH_FADE = 260, CAR_IN = 520, CAR_OUT = 460;
+  var E_OUT = "cubic-bezier(.22,.85,.3,1)", E_IN = "cubic-bezier(.5,0,.75,0)";
+  var scene = "none", sceneBusy = false;
+
+  function place(el, left, opa) {   /* 无过渡直接落位 + 强制重排 */
+    el.style.transition = "none";
+    if (left !== null) el.style.left = left + "px";
+    el.style.opacity = String(opa);
+    void el.offsetWidth;
+  }
+
+  function sceneSet(name) {          /* 直接落到某个场景(开机/状态跳变) */
+    scene = name;
+    if (name === "lock") {
+      place(dashEl, null, 0);
+      place(lockEl, LOCK_X, 1);
+      place(carEl, CAR_X, 1);
+    } else if (name === "dash") {
+      place(dashEl, null, 1);
+      lockEl.style.opacity = "0";
+      carEl.style.opacity = "0";
+    } else {
+      place(dashEl, null, 0);
+      place(lockEl, LOCK_X, 0);
+      place(carEl, CAR_OFF, 0);
+    }
+  }
+
+  function playLock() {
+    var fade = (scene === "dash") ? DASH_FADE : 0;
+    if (fade) { dashEl.style.transition = "opacity " + fade + "ms linear"; dashEl.style.opacity = "0"; }
+    setTimeout(function () {
+      scene = "lock";
+      place(lockEl, LOCK_CX, 0);                       /* ① 小锁在正中浮现 */
+      lockEl.style.transition = "opacity " + LOCK_FADE + "ms linear";
+      lockEl.style.opacity = "1";
+      setTimeout(function () {
+        lockEl.style.transition = "left " + LOCK_MOVE + "ms " + E_OUT;  /* ② 滑到左侧 */
+        lockEl.style.left = LOCK_X + "px";
+        place(carEl, CAR_OFF, 0);                      /* ③ 车辆同时进场 */
+        carEl.style.transition = "left " + CAR_IN + "ms " + E_OUT +
+                                 ", opacity " + CAR_IN + "ms linear";
+        carEl.style.left = CAR_X + "px";
+        carEl.style.opacity = "1";
+        setTimeout(function () { sceneBusy = false; }, CAR_IN + 40);
+      }, LOCK_FADE + 40);
+    }, fade ? fade + 30 : 0);
+  }
+
+  function playUnlock() {
+    scene = "dash";                                    /* 立刻恢复仪表刷新 */
+    carEl.style.transition = "left " + CAR_OUT + "ms " + E_IN +   /* ① 车辆退场 */
+                             ", opacity " + CAR_OUT + "ms linear";
+    carEl.style.left = CAR_OFF + "px";
+    carEl.style.opacity = "0";
+    lockEl.style.transition = "left " + LOCK_MOVE + "ms " + E_OUT; /* ② 小锁滑到正中 */
+    lockEl.style.left = LOCK_CX + "px";
+    setTimeout(function () {
+      lockEl.style.transition = "opacity " + LOCK_FADE + "ms linear"; /* ③ 到中间后消失 */
+      lockEl.style.opacity = "0";
+      setTimeout(function () {
+        place(dashEl, 0, 0);                           /* ④ 仪表淡入 */
+        dashEl.style.transition = "opacity " + DASH_FADE + "ms linear";
+        dashEl.style.opacity = "1";
+        setTimeout(function () { sceneBusy = false; }, DASH_FADE + 40);
+      }, LOCK_FADE + 40);
+    }, LOCK_MOVE + 40);
+  }
+
+  function carFx(kind) {
+    if (sceneBusy) return false;
+    var locked = kind === "lock";
+    if ((scene === "lock") === locked) return false;
+    sceneBusy = true;
+    if (locked) playLock(); else playUnlock();
+    return true;
   }
 
   /* ---------------- 渲染 ---------------- */
@@ -225,8 +325,8 @@
 
     var w = disp.power, wtxt, wc;
     if (Math.abs(w) > 5) {
-      if (w > 0) { wtxt = Math.round(w) + " W"; wc = C.green; }
-      else { wtxt = "回收 " + Math.round(-w) + " W"; wc = C.orange; }
+      if (w > 0) { wtxt = Math.round(w) + " W"; wc = C.orange; }        /* 驱动=橙 */
+      else { wtxt = "回收 " + Math.round(-w) + " W"; wc = C.green; }    /* 回收=绿 */
     } else { wtxt = "0 W"; wc = C.dim; }
     $("pwr").textContent = wtxt;
     $("pwr").style.color = wc;
@@ -246,13 +346,22 @@
     $("vTrip").textContent = "里程 " + st.trip.toFixed(1) + "km";
     var cur = st.volt > 1 ? st.power / st.volt : 0;
     $("vCur").textContent = cur.toFixed(1) + "A";
-    $("vCur").style.color = cur > 0.5 ? C.green : (cur < -0.5 ? C.orange : C.dim);
+    $("vCur").style.color = cur > 0.5 ? C.orange : (cur < -0.5 ? C.green : C.dim);
     $("vRange").textContent = "续航 " + st.range.toFixed(1) + "km";
   }
 
   /* ---------------- 主循环 ---------------- */
   var auto = !q.get("shot");
   var t0 = performance.now(), blinkT = 0, accel = 0;
+  var wasLocked = false;
+
+  /* 锁车 / 解锁跳变 → 场景切换(和固件一样, 只在状态切换时播) */
+  function syncLockFx() {
+    if (st.locked === wasLocked) return;
+    if (sceneBusy) { wasLocked = st.locked; return; }
+    wasLocked = st.locked;
+    carFx(st.locked ? "lock" : "unlock");
+  }
 
   function tick(now) {
     var dt = last ? (now - last) / 1000 : 0.033;
@@ -260,22 +369,30 @@
     if (dt <= 0 || dt > 0.3) dt = 0.033;
 
     if (auto) {
-      var t = (now - t0) / 1000, cyc = t % 26;
+      var t = (now - t0) / 1000, cyc = t % 34;
       if (cyc < 6) {                       /* 猛加速 0→62: 粒子紫红 */
+        st.locked = false;
         st.spd = 62 * Math.pow(cyc / 6, 1.35); st.power = 400 + 2100 * (cyc / 6);
       } else if (cyc < 15) {               /* 巡航 */
         st.spd = 56 + 3 * Math.sin(t * 0.7); st.power = 420 + 300 * Math.sin(t * 1.3);
-      } else if (cyc < 18) {               /* 刹车回收 */
+      } else if (cyc < 18) {               /* 刹车回收(绿) */
         var k2 = (cyc - 15) / 3;
         st.spd = 56 * (1 - Math.pow(k2, 0.7)); st.power = -120 - 900 * k2;
-      } else {                             /* 静止 */
+      } else if (cyc < 22) {               /* 静止 */
         st.spd = 0; st.power = 0;
+      } else if (cyc < 27) {               /* 锁车: 仪表淡出 + 小锁 + 车模 */
+        st.locked = true; st.spd = 0; st.power = 0;
+      } else if (cyc < 30) {               /* 锁车静止 */
+        st.locked = true; st.spd = 0; st.power = 0;
+      } else {                             /* 解锁: 车退场/小锁消失 → 仪表 */
+        st.locked = false; st.spd = 0; st.power = 0;
       }
       st.bat = 78 - 22 * (t % 90) / 90;
       st.volt = 42 + st.bat * 0.085;
       st.range = 42.5 * (st.bat / 78);
       st.trip = 12.3 + t * 0.008;
       st.time += dt;
+      syncLockFx();
     }
 
     disp.spd += (st.spd - disp.spd) * (1 - Math.exp(-dt * 11));
@@ -312,6 +429,14 @@
   if (q.get("lock") !== null) { st.locked = true; }
   if (q.get("gear") !== null) { st.gear = +q.get("gear"); }
   if (q.get("power") !== null) { st.power = +q.get("power"); }
+  wasLocked = st.locked;
+  if (shot) {
+    sceneSet(st.locked ? "lock" : "dash");   /* 截图: 直接落到目标画面 */
+  } else {
+    /* 开机先摆锁车画面, 第一帧遥测(解锁)会播"车骑走 + 小锁消失 → 仪表亮起" */
+    sceneSet("lock");
+    wasLocked = true;
+  }
   if (shot) {
     disp.spd = st.spd; disp.power = st.power; disp.bat = st.bat;
     if (q.get("warm")) {                     /* 截图模式预热粒子, 拍出"跑起来"的一帧 */
@@ -327,13 +452,14 @@
   }
 
   /* 控件 */
-  function setMode(fn) { auto = false; fn(); disp.spd = st.spd; disp.power = st.power; render(); }
+  function setMode(fn) { auto = false; fn(); disp.spd = st.spd; disp.power = st.power; render(); syncLockFx(); }
   $("bAuto").onclick = function () { auto = true; t0 = performance.now(); requestAnimationFrame(tick); };
-  $("bAcc").onclick = function () { setMode(function () { st.spd = 60; st.power = 2300; }); };
-  $("bCru").onclick = function () { setMode(function () { st.spd = 38; st.power = 330; }); };
-  $("bBrk").onclick = function () { setMode(function () { st.spd = 12; st.power = -820; }); };
-  $("bIdle").onclick = function () { setMode(function () { st.spd = 0; st.power = 0; }); };
+  $("bAcc").onclick = function () { setMode(function () { st.locked = false; st.spd = 60; st.power = 2300; }); };
+  $("bCru").onclick = function () { setMode(function () { st.locked = false; st.spd = 38; st.power = 330; }); };
+  $("bBrk").onclick = function () { setMode(function () { st.locked = false; st.spd = 12; st.power = -820; }); };
+  $("bIdle").onclick = function () { setMode(function () { st.locked = false; st.spd = 0; st.power = 0; }); };
   $("bLock").onclick = function () { setMode(function () { st.locked = true; st.spd = 0; st.power = 0; }); };
+  $("bUnlock").onclick = function () { setMode(function () { st.locked = false; st.spd = 0; st.power = 0; }); };
   $("spdR").oninput = function () {
     setMode(function () { st.spd = +this.value; }); $("spdL").textContent = this.value;
   };
