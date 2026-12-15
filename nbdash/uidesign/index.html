@@ -365,10 +365,15 @@
     el.className = err ? "err" : "";
   }
 
-  function renderList(list) {
+  function renderList(list, scanned) {
     var ul = $("devList");
     ul.innerHTML = "";
-    $("scanCount").textContent = list.length ? "共 " + list.length + " 台" : "";
+    var kept = list.length;
+    if (scanned !== undefined && scanned !== null) {
+      $("scanCount").textContent = "发现 " + scanned + " 台 · 保留 " + kept + " 台";
+    } else {
+      $("scanCount").textContent = kept ? "保留 " + kept + " 台" : "";
+    }
     list.slice().sort(function (a, b) { return (b.rssi || 0) - (a.rssi || 0); })
       .forEach(function (d) {
         var li = document.createElement("li");
@@ -417,7 +422,8 @@
     var btn = $("btnScan");
     btn.disabled = true;
     btn.textContent = "扫描中";
-    scanStatus("正在扫描，约需 15 秒");
+    scanStatus("开始扫描，约需 15 秒（发现 0 台 · 保留 0 台）");
+    renderList([], 0);
     var startAt = Date.now();
 
     var finish = function (msg, err) {
@@ -432,25 +438,34 @@
       .then(function (j) {
         if (!j || j.code !== 1) return finish((j && j.msg) || "启动失败", true);
         var deadline = startAt + 26000;
+        var lastScanned = 0, lastKept = 0;
         function pollRes() {
           return api("/scanRes")
             .then(function (r) {
-              if (r && r.code === 1 && r.data && r.data.length) {
-                renderList(r.data);
-                return finish("扫描完成，点「选择」绑定车辆");
+              if (r && r.code === 1) {
+                var data = r.data || [];
+                lastScanned = r.scanned || 0;
+                lastKept = data.length;
+                renderList(data, lastScanned);
+                if (r.scanning === false) {
+                  if (lastKept > 0) {
+                    return finish("扫描完成：发现 " + lastScanned + " 台，保留 " + lastKept +
+                      " 台，点「选择」绑定车辆");
+                  }
+                  return finish("扫描完成：发现 " + lastScanned + " 台，未保留可用车辆");
+                }
+                scanStatus("扫描中：已发现 " + lastScanned + " 台，保留 " + lastKept +
+                  " 台（已用 " + Math.round((Date.now() - startAt) / 1000) + " 秒）");
               }
-              if (Date.now() < deadline) {
-                scanStatus("扫描中，已用 " + Math.round((Date.now() - startAt) / 1000) + " 秒");
-                return sleep(2000).then(pollRes);
-              }
-              return finish("扫描结束，未发现车辆");
+              if (Date.now() < deadline) return sleep(1000).then(pollRes);
+              return finish("扫描超时：已发现 " + lastScanned + " 台，保留 " + lastKept + " 台", true);
             })
             .catch(function () {
-              if (Date.now() < deadline) return sleep(2000).then(pollRes);
+              if (Date.now() < deadline) return sleep(1000).then(pollRes);
               return finish("获取扫描结果失败", true);
             });
         }
-        return sleep(2000).then(pollRes);
+        return sleep(1000).then(pollRes);
       })
       .catch(function () { finish("请求失败", true); });
   });
@@ -459,7 +474,9 @@
     api("/scanRes")
       .then(function (j) {
         if (j && j.code === 1) {
-          if (j.data && j.data.length) { renderList(j.data); scanStatus("已刷新"); }
+          var data = j.data || [];
+          renderList(data, j.scanned);
+          if (data.length) scanStatus("已刷新：保留 " + data.length + " 台");
           else scanStatus("暂无扫描结果");
         } else scanStatus((j && j.msg) || "获取失败", true);
       })

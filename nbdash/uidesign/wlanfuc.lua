@@ -162,7 +162,13 @@ local function srv(fd, method, uri, headers, body)
         local ok, msg = startScan()
         return jsonRes({ code = ok and 1 or 0, msg = msg or "" })
     elseif cmd == "scanRes" then
-        return jsonRes({ code = 1, msg = "ok", data = getScanResults() })
+        return jsonRes({
+            code = 1, msg = "ok",
+            data = getScanResults(),
+            scanning = scanBusy and true or false,
+            scanned = (scanStats and scanStats.seen) or 0,
+            kept = #scanResults
+        })
     elseif cmd == "setDev" then
         local mac = urlDecode(pathArr[3])
         local name = urlDecode(pathArr[4])

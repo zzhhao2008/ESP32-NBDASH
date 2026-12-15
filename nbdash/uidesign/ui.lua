@@ -527,13 +527,7 @@ function buildUI()
     ui.dashFade = mkTween(dash, 0) -- 只用来淡入淡出(x 恒为 0)
     host = dash
 
-    -- 顶栏: 左连接状态 / 右档位
-    ui.sta = lvgl.label_create(host, nil)
-    lvgl.label_set_text(ui.sta, "")
-    setFont(ui.sta, F.z12)
-    setColor(ui.sta, C.dim)
-    lvgl.obj_align(ui.sta, nil, lvgl.ALIGN_IN_TOP_LEFT, 7, 2)
-
+    -- 顶栏: 右档位(左连接状态挂在根容器上, 锁车画面也能显示, 见下方)
     ui.gear = lvgl.label_create(host, nil)
     lvgl.label_set_text(ui.gear, "")
     setFont(ui.gear, F.z16)
@@ -659,6 +653,14 @@ function buildUI()
     ui.car = car
     ui.carRun = mkTween(car, CAR_Y)
 
+    -- 顶栏连接状态: 放在根容器(cont)而不是仪表层(dash)里,
+    -- 这样锁车画面隐藏仪表层时它仍然可见, 与正常仪表顶栏一致。
+    ui.sta = lvgl.label_create(cont, nil)
+    lvgl.label_set_text(ui.sta, "")
+    setFont(ui.sta, F.z12)
+    setColor(ui.sta, C.dim)
+    lvgl.obj_align(ui.sta, cont, lvgl.ALIGN_IN_TOP_LEFT, 7, 2)
+
     -- 开机先摆"锁车画面"(小锁 + 车模): 避免连接前的黑屏;
     -- 第一份遥测若已解锁, 会播"车骑走 + 小锁消失 → 仪表亮起"
     lvgl.obj_set_hidden(dash, true)
@@ -687,7 +689,7 @@ function setSta(txt, color)
         c = (txt == "在线") and C.green or C.dim
     end
     setColor(ui.sta, c)
-    lvgl.obj_align(ui.sta, nil, lvgl.ALIGN_IN_TOP_LEFT, 7, 2)
+    lvgl.obj_align(ui.sta, ui.cont, lvgl.ALIGN_IN_TOP_LEFT, 7, 2)
 end
 
 ------------------------------------------------------------
@@ -714,15 +716,18 @@ local function sceneSet(name)
         lvgl.obj_set_hidden(ui.lock, false)
         carSnap(CAR_X, 255)
         lockSnap(LOCK_X, 255)
+        lvgl.obj_set_hidden(ui.sta, false) -- 锁车画面同样显示顶栏连接状态
     elseif name == "dash" then
         lvgl.obj_set_hidden(ui.car, true)
         lvgl.obj_set_hidden(ui.lock, true)
         lvgl.obj_set_style_local_opa_scale(ui.dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
         lvgl.obj_set_hidden(ui.dash, false)
+        lvgl.obj_set_hidden(ui.sta, false)
     else -- "none": 两层都不显示(开机等遥测 / 退到配置页)
         lvgl.obj_set_hidden(ui.dash, true)
         lvgl.obj_set_hidden(ui.car, true)
         lvgl.obj_set_hidden(ui.lock, true)
+        lvgl.obj_set_hidden(ui.sta, true)
     end
 end
 

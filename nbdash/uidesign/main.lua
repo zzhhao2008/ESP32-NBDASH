@@ -44,8 +44,11 @@ STATUS = {
 ui = {}
 require "ui"       -- 仪表盘 + 首次配置引导页(buildUI 在 require 时执行)
 
-scanResults = {} -- { {name=, mac=, rssi=}, ... }
+scanResults = {} -- { {name=, mac=, rssi=}, ... } 按 RSSI 降序, 最多保留 SCAN_MAX 台
 scanBusy = false -- 扫描进行中(防重入)
+scanStats = { seen = 0, kept = 0 } -- 本轮扫描: 扫到的设备总数 / 当前保留数
+local SCAN_MAX = 10       -- 最多保存 10 个结果, 避免网页 JSON 过大/HTTP 失败
+local SCAN_RSSI_MIN = -80 -- RSSI < -80 的设备直接丢弃
 
 -- 事件历史(网页 /logs 可见): 最新在前
 hist = {}
@@ -68,6 +71,42 @@ end
 -- 配对凭证必须是 32 字节原始串
 local function keyValid(k)
     return type(k) == "string" and #k == 32
+end
+
+local function toHex(s)
+    return (tostring(s or ""):gsub(".", function(c)
+        return string.format("%02X", string.byte(c))
+    end))
+end
+
+-- 12 位十六进制 MAC 字符串 → 6 字节原始串
+local function hexToMac(hex)
+    if type(hex) ~= "string" then
+        return nil
+    end
+    local h = hex:gsub("[^%x]", "")
+    if #h ~= 12 then
+        return nil
+    end
+    local t = {}
+    for i = 1, 12, 2 do
+        t[#t + 1] = string.char(tonumber(h:sub(i, i + 1), 16))
+    end
+    return table.concat(t)
+end
+
+-- 兼容 fskv 里已存的两种格式: 6 字节原始串 / 12 位十六进制串
+local function normMac(v)
+    if type(v) ~= "string" then
+        return nil
+    end
+    if #v == 6 then
+        return v
+    end
+    if #v == 12 then
+        return hexToMac(v)
+    end
+    return nil
 end
 
 -- 是否已保存配对凭证(网页判断"已配置/未配置")
@@ -93,6 +132,56 @@ function setStatus(txt, color)
 end
 
 ------------------------------------------------------------
+-- 扫描结果收集: 边收边裁剪
+--   1) RSSI < -80 直接丢弃
+--   2) 同名设备只保留信号更强的一条
+--   3) 最多保留 SCAN_MAX(10) 台, 满额时丢弃 RSSI 最低的那条
+------------------------------------------------------------
+local function addDevice(name, rssi, mac)
+    scanStats.seen = scanStats.seen + 1
+    if type(name) ~= "string" or name == "" then
+        return
+    end
+    rssi = tonumber(rssi)
+    if rssi == nil then
+        rssi = -999
+    end
+    if rssi < SCAN_RSSI_MIN then
+        return -- 信号过弱, 直接抛弃
+    end
+    -- 同名设备(重复广播): 保留信号更强的一条
+    for i = 1, #scanResults do
+        local d = scanResults[i]
+        if d.name == name then
+            if rssi > (d.rssi or -999) then
+                d.rssi = rssi
+                d.mac = mac or d.mac
+            end
+            return
+        end
+    end
+    if #scanResults >= SCAN_MAX then
+        -- 已满: 找当前 RSSI 最低的一项
+        local wi, wr = 1, scanResults[1].rssi or -999
+        for i = 2, #scanResults do
+            local r = scanResults[i].rssi or -999
+            if r < wr then
+                wi, wr = i, r
+            end
+        end
+        if rssi <= wr then
+            return -- 新设备比现有最低项还弱, 直接丢弃
+        end
+        table.remove(scanResults, wi)
+    end
+    scanResults[#scanResults + 1] = { name = name, mac = mac, rssi = rssi }
+    table.sort(scanResults, function(a, b)
+        return (a.rssi or -999) > (b.rssi or -999)
+    end)
+    scanStats.kept = #scanResults
+end
+
+------------------------------------------------------------
 -- 扫描(网页 /startScan): 15s 阻塞扫描必须放独立任务,
 -- 否则 HTTP 回调里同步执行会把协议栈拖崩(BYD 版踩过)
 ------------------------------------------------------------
@@ -102,13 +191,14 @@ function startScan()
     end
     scanBusy = true
     scanResults = {}
+    scanStats = { seen = 0, kept = 0 }
     record("发起扫描")
-    setStatus("扫描中, 约 15 秒…")
+    setStatus("开始扫描 发现0 保留0")
     sys.taskInit(function()
-        local ok = nbdash.scan(15000)
+        local ok, rc = nbdash.scan(15000)
         if not ok then
             scanBusy = false
-            record("扫描启动失败")
+            record("扫描启动失败 rc=" .. tostring(rc))
             setStatus("扫描启动失败, 请重试")
         end
     end)
@@ -123,7 +213,7 @@ function getScanResults()
         out[#out + 1] = {
             name = d.name,
             rssi = d.rssi,
-            mac = string.toHex(d.mac or "")
+            mac = toHex(d.mac or "")
         }
     end
     return out
@@ -133,20 +223,33 @@ end
 -- 网页 /setDev: 选定车辆 → 保存并连接(配对时需在车上短按 P 键)
 ------------------------------------------------------------
 function applyDevice(mac, name)
-    if type(mac) ~= "string" or #mac ~= 12 then
+    if type(mac) ~= "string" or #mac ~= 12 or not mac:match("^[%x]+$") then
         return false, "MAC 需为 12 位十六进制"
     end
+    local macRaw = hexToMac(mac)
+    if not macRaw then
+        return false, "MAC 需为 12 位十六进制"
+    end
+    mac = mac:upper()
     if type(name) ~= "string" or #name == 0 or #name > 64 then
         return false, "名称需为 1-64 个字符"
     end
 
+    if scanBusy then -- 选定车辆时若还在扫描, 先停掉(connect 本身也会停)
+        pcall(nbdash.stop_scan)
+        scanBusy = false
+    end
+
     -- 换车作废旧密钥(重新配对); 同一辆车重选则保留
     local oldName = fskv.get(NB_NAME_KEY)
-    if oldName ~= name then
+    local savedKey = fskv.get(NB_KEY_KEY)
+    local keepKey = (oldName == name) and keyValid(savedKey)
+    if not keepKey then
         pcall(fskv.del, NB_KEY_KEY)
     end
+    -- 车机 MAC 存 6 字节原始串, 供 nbdash.connect 免扫描直连
     fskv.set(NB_NAME_KEY, name)
-    fskv.set(NB_MAC_KEY, mac)
+    fskv.set(NB_MAC_KEY, macRaw)
     STATUS.BAT_NAME, STATUS.BAT_MAC = name, mac
 
     record("配置车辆 " .. name .. " " .. mac)
@@ -155,7 +258,15 @@ function applyDevice(mac, name)
         configShow(true) -- 还没进过仪表盘: 引导页保持可见, 状态行实时反映进度
     end
 
-    local ok, rc = nbdash.connect(name, mac)
+    -- 同一辆车保留旧密钥时, 需要把密钥写回 nbdash 内存凭证
+    if keepKey then
+        nbdash.cred(name, savedKey)
+    end
+    local ok, rc = nbdash.connect(name, macRaw)
+    if ok and keepKey then
+        -- 兜底: 若 connect 才触发 nbdash 首次初始化, 凭证会被清空, 这里重新写入
+        nbdash.cred(name, savedKey)
+    end
     if not ok then
         record("连接启动失败 rc=" .. tostring(rc))
         setStatus("连接启动失败, 请重试")
@@ -188,21 +299,22 @@ local failCount = 0
 sys.taskInit(function()
     -- 扫描结果(含名称/RSSI/MAC)
     nbdash.on("scan", function(name, rssi, mac)
-        if name == nil or name == "" then
-            return
+        if not scanBusy then
+            return -- 忽略非扫描期间(如启动预初始化空扫描)的事件
         end
-        for _, d in ipairs(scanResults) do
-            if d.name == name then
-                return
-            end
-        end
-        scanResults[#scanResults + 1] = { name = name, mac = mac, rssi = rssi }
+        addDevice(name, rssi, mac)
+        setStatus(string.format("扫描中 发现%d 保留%d", scanStats.seen, #scanResults))
     end)
 
     nbdash.on("scan_done", function()
+        if not scanBusy then
+            return -- 忽略预初始化空扫描迟到的 scan_done
+        end
         scanBusy = false
-        record(string.format("扫描结束, 发现 %d 台", #scanResults))
-        setStatus(#scanResults > 0 and "扫描完成, 请在网页选择车辆" or "未发现车辆, 请重试")
+        record(string.format("扫描结束, 发现 %d 台, 保留 %d 台",
+            scanStats.seen or 0, #scanResults))
+        setStatus(string.format("扫描完成 发现%d 保留%d",
+            scanStats.seen or 0, #scanResults))
     end)
 
     nbdash.on("connected", function(mtu)
@@ -227,7 +339,7 @@ sys.taskInit(function()
         local peer = nbdash.peer()
         if peer then
             fskv.set(NB_MAC_KEY, peer)
-            STATUS.BAT_MAC = peer
+            STATUS.BAT_MAC = toHex(peer)
         end
         setStatus("配对成功, 重新认证…")
     end)
@@ -302,13 +414,20 @@ sys.taskInit(function()
     end
 
     if name and key then
-        STATUS.BAT_NAME, STATUS.BAT_MAC = name, mac or ""
-        log.info("nbdash", "日常模式", name)
+        local macRaw = normMac(mac)
+        STATUS.BAT_NAME, STATUS.BAT_MAC = name, macRaw and toHex(macRaw) or ""
+        log.info("nbdash", "日常模式", name, "key=" .. #key .. "B")
+        -- 关键: nbdash 首次 API 调用会初始化会话并清空内存凭证
+        -- (nb_session_init memset), 若先 cred() 再 connect(), key 会被抹掉,
+        -- 连接后报"本地无密钥, 等待发起配对"。这里先用一次极短空扫描完成初始化,
+        -- 再写入凭证, 最后发起连接。
+        nbdash.scan(1)
         nbdash.cred(name, key)
         dashShow(true)
         configShow(false)
         setStatus("连接 " .. name)
-        nbdash.connect(name, mac)
+        nbdash.connect(name, macRaw)
+        nbdash.cred(name, key) -- 兜底: 确保凭证(含 key)最终生效
     else
         log.info("nbdash", "首次使用: 手机连 AP 配置")
         dashShow(false)
