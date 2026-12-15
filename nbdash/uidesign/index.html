@@ -123,6 +123,102 @@
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   #toast.ok { box-shadow: inset 0 0 0 1px rgba(54,194,110,.35); }
   #toast.fail { box-shadow: inset 0 0 0 1px rgba(224,85,90,.35); }
+
+  /* ===== 个性化: 配色 / 图片裁剪压缩 ===== */
+  [hidden] { display: none !important; }
+  .hint { font-size: 12px; color: var(--text-3); margin: -4px 0 12px; line-height: 1.65; }
+
+  .preset-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .chip { height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--border);
+          background: var(--surface-2); color: var(--text-2); font-size: 12px; font-family: inherit; cursor: pointer; }
+  .chip.on { color: var(--accent-ink); background: var(--accent); border-color: transparent; font-weight: 600; }
+
+  .pv-wrap { display: flex; justify-content: center; margin-bottom: 14px; }
+  .pv-clip { width: 256px; height: 192px; border-radius: 12px; overflow: hidden;
+             border: 1px solid var(--border); flex-shrink: 0; background: #000; }
+  .pv { position: relative; width: 320px; height: 240px; transform: scale(.8); transform-origin: top left;
+        background: var(--p-bg); color: var(--p-text); overflow: hidden;
+        font-family: ui-monospace, "SF Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .pv-sta { position: absolute; left: 9px; top: 2px; font-size: 12px; line-height: 16px; color: var(--p-green); }
+  .pv-gear { position: absolute; right: 10px; top: 0; font-size: 16px; line-height: 20px; color: var(--p-text); }
+  .pv-ring { position: absolute; left: 6px; top: 24px; width: 168px; height: 168px; }
+  .pv-spd { position: absolute; left: 6px; top: 64px; width: 168px; text-align: center; }
+  .pv-spd span { display: block; font-size: 56px; line-height: 56px; letter-spacing: -1px; color: var(--p-text); }
+  .pv-spd em { display: block; font-style: normal; font-size: 12px; line-height: 14px; margin-top: -2px; color: var(--p-dim); }
+  .pv-state { position: absolute; left: 6px; top: 136px; width: 168px; text-align: center; font-size: 16px; color: var(--p-accent); }
+  .pv-pbar { position: absolute; left: 30px; top: 187px; width: 120px; height: 10px; border-radius: 5px;
+             background: var(--p-track); overflow: hidden; }
+  .pv-pbar i { display: block; height: 100%; width: 34%; border-radius: 5px; background: var(--p-orange); }
+  .pv-pwr { position: absolute; left: 6px; top: 202px; width: 168px; text-align: center; font-size: 22px; color: var(--p-orange); }
+  .pv-tile { position: absolute; left: 186px; width: 128px; background: var(--p-panel); border-radius: 12px; overflow: hidden; }
+  .pv-tile b { position: absolute; left: 10px; top: 6px; font-size: 12px; line-height: 13px; font-weight: 400; color: var(--p-dim); }
+  .pv-tile span { position: absolute; right: 10px; top: 6px; font-size: 12px; line-height: 13px; color: var(--p-dim); }
+  .pv-tile strong { position: absolute; left: 10px; top: 20px; font-size: 22px; line-height: 24px; font-weight: 400; color: var(--p-text); }
+  .pv-t1 { top: 20px; height: 49px; }
+  .pv-t2 { top: 75px; height: 49px; }
+  .pv-t3 { top: 130px; height: 102px; }
+  .pv-t3 strong { top: 36px; font-size: 46px; line-height: 50px; }
+  .pv-t3 strong small { font-size: 15px; margin-left: 2px; color: var(--p-dim); }
+  .pv-t3 i { position: absolute; left: 10px; bottom: 8px; width: 108px; height: 6px; border-radius: 3px; background: var(--p-track); }
+  .pv-t3 i::after { content: ""; display: block; width: 78%; height: 100%; border-radius: 3px; background: var(--p-accent); }
+
+  .colors { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .crow { display: flex; align-items: center; gap: 8px; background: var(--surface-2);
+          border-radius: 10px; padding: 7px 10px; cursor: pointer; }
+  .crow .cl { flex: 1; font-size: 13px; color: var(--text); line-height: 1.3; }
+  .crow .ck { display: block; font-size: 11px; color: var(--text-3); font-family: ui-monospace, Consolas, monospace; }
+  .crow input[type=color] { width: 34px; height: 30px; padding: 0; border: 0; background: none;
+                            border-radius: 7px; cursor: pointer; flex-shrink: 0; -webkit-appearance: none; }
+  .crow input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+  .crow input[type=color]::-webkit-color-swatch { border: 1px solid var(--border); border-radius: 7px; }
+  .crow input.hex { width: 72px; height: 32px; background: var(--surface); border: 1px solid var(--border);
+                    border-radius: 8px; color: var(--text); font-family: ui-monospace, Consolas, monospace;
+                    font-size: 12px; padding: 0 7px; text-transform: uppercase; outline: none; flex-shrink: 0; }
+  .crow input.hex:focus { border-color: var(--accent); }
+
+  .curimg { margin-bottom: 12px; border-radius: 12px; border: 1px solid var(--border);
+            background: repeating-conic-gradient(#1c2630 0% 25%, #162028 0% 50%) 50% / 16px 16px;
+            min-height: 88px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .curimg img { display: block; max-width: 100%; max-height: 190px; }
+  .curimg .none { font-size: 12px; color: var(--text-3); padding: 34px 10px; text-align: center; }
+
+  .filebtn { display: flex; align-items: center; justify-content: center; height: 40px;
+             border-radius: var(--radius-btn); background: var(--surface-2);
+             box-shadow: inset 0 0 0 1px var(--border); color: var(--text);
+             font-size: 14px; font-weight: 500; cursor: pointer; margin-bottom: 12px; }
+
+  .cropbox { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--border);
+             background: repeating-conic-gradient(#1c2630 0% 25%, #162028 0% 50%) 50% / 16px 16px;
+             margin-bottom: 8px; }
+  .cropbox canvas { display: block; width: 100%; height: auto; max-width: 100%; touch-action: none;
+                    cursor: grab; user-select: none; -webkit-user-select: none; }
+  .cropbox canvas:active { cursor: grabbing; }
+  .cropTip { position: absolute; left: 8px; bottom: 8px; font-size: 11px; color: #fff;
+             background: rgba(0,0,0,.55); padding: 2px 8px; border-radius: 8px; pointer-events: none; }
+  .zoomrow { display: flex; align-items: center; gap: 10px; font-size: 12px;
+             color: var(--text-2); margin-bottom: 12px; }
+  .zoomrow input[type=range] { flex: 1; accent-color: var(--accent); }
+  .zoomrow .num { width: 44px; text-align: right; flex-shrink: 0; }
+
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .row2 .field { margin: 0; }
+  .field select { width: 100%; height: 40px; padding: 0 9px; background: var(--surface-2);
+                  border: 1px solid var(--border); border-radius: var(--radius-btn); color: var(--text);
+                  font-size: 13px; font-family: inherit; outline: none; }
+  .field select:focus { border-color: var(--accent); }
+
+  .resbox { display: flex; justify-content: center; border-radius: 10px; border: 1px solid var(--border);
+            background: repeating-conic-gradient(#1c2630 0% 25%, #162028 0% 50%) 50% / 16px 16px;
+            margin-bottom: 8px; overflow: hidden; padding: 4px 0; }
+  .resbox img { display: block; max-width: 100%; }
+  .resmeta { font-size: 12px; color: var(--text-2); text-align: center; margin-bottom: 12px; line-height: 1.75; }
+  .resmeta b { color: var(--accent); font-weight: 600; }
+  .mt12 { margin-top: 12px; }
+  .gd-actions { margin-top: 14px; }
+  @media (max-width: 360px) {
+    .row2 { grid-template-columns: 1fr; }
+    .crow .ck { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -141,6 +237,7 @@
   <nav>
     <button id="tabBtnDash" class="on" type="button">仪表</button>
     <button id="tabBtnScan" type="button">扫描</button>
+    <button id="tabBtnTheme" type="button">个性化</button>
     <button id="tabBtnLog" type="button">日志</button>
   </nav>
 
@@ -206,6 +303,131 @@
     </div>
   </section>
 
+  <section id="tabTheme" hidden>
+    <div class="card">
+      <div class="cardhead"><h2>配色方案</h2><span class="meta" id="themeMeta">读取中…</span></div>
+      <div class="preset-row" id="presets"></div>
+      <div class="pv-wrap">
+        <div class="pv-clip">
+          <div class="pv" id="pv">
+            <div class="pv-sta">· 在线</div>
+            <div class="pv-gear">3</div>
+            <svg class="pv-ring" viewBox="0 0 168 168">
+              <path d="M 16.45 123 A 78 78 0 1 1 151.55 123" fill="none" stroke="var(--p-track)"
+                    stroke-width="12" stroke-linecap="round"/>
+              <path d="M 16.45 123 A 78 78 0 1 1 151.55 123" fill="none" stroke="var(--p-accent)"
+                    stroke-width="12" stroke-linecap="round" pathLength="240" stroke-dasharray="108 240"/>
+            </svg>
+            <div class="pv-spd"><span>36</span><em>km/h</em></div>
+            <div class="pv-state">行驶中</div>
+            <div class="pv-pbar"><i></i></div>
+            <div class="pv-pwr">312 W</div>
+            <div class="pv-tile pv-t1"><b>骑行</b><span>里程 12.3km</span><strong>1h23m</strong></div>
+            <div class="pv-tile pv-t2"><b>电压</b><span>电流 12.4A</span><strong>48.6V</strong></div>
+            <div class="pv-tile pv-t3"><b>电量</b><span>续航 42.5km</span><strong>78<small>%</small></strong><i></i></div>
+          </div>
+        </div>
+      </div>
+      <div class="colors" id="colorGrid"></div>
+      <div class="btnrow gd-actions">
+        <button class="btn btn-primary" id="btnThemeSave" type="button">保存并应用</button>
+        <button class="btn btn-ghost" id="btnThemeReset" type="button">恢复默认</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="cardhead"><h2>车辆图片</h2><span class="meta" id="carMeta">读取中…</span></div>
+      <p class="hint">锁车画面右侧的车模。建议按 294×200 裁剪，透明底 PNG 效果最佳；浏览器本地压缩后上传到设备，重启自动加载。</p>
+      <div class="curimg" id="carCurBox">
+        <span class="none" id="carCurNone">读取中…</span>
+        <img id="carCurImg" alt="当前车辆图片" hidden>
+      </div>
+      <label class="filebtn">选择本地图片裁剪<input type="file" id="carFile" accept="image/*" hidden></label>
+      <div class="editor" id="carEditor" hidden>
+        <div class="cropbox">
+          <canvas id="carCv"></canvas>
+          <span class="cropTip">拖动图片平移 · 滑块缩放</span>
+        </div>
+        <label class="zoomrow"><span>缩放</span>
+          <input type="range" id="carZoom" min="1" max="3" step="0.01" value="1">
+          <span class="num" id="carZoomV">1.00×</span></label>
+        <div class="row2">
+          <label class="field"><span>输出尺寸</span>
+            <select id="carSize">
+              <option value="294x200">294×200（原尺寸）</option>
+              <option value="220x150">220×150（省空间）</option>
+              <option value="147x100">147×100（更小）</option>
+            </select></label>
+          <label class="field"><span>颜色数</span>
+            <select id="carColors">
+              <option value="128">128 色（推荐）</option>
+              <option value="64">64 色（更小）</option>
+              <option value="256">256 色（更好）</option>
+            </select></label>
+        </div>
+        <div class="btnrow">
+          <button class="btn btn-primary" id="carGen" type="button">裁剪并压缩</button>
+          <button class="btn btn-ghost" id="carCancel" type="button">取消</button>
+        </div>
+      </div>
+      <div class="result" id="carResult" hidden>
+        <div class="resbox"><img id="carOutImg" alt="压缩预览"></div>
+        <div class="resmeta" id="carOutMeta"></div>
+        <div class="btnrow">
+          <button class="btn btn-primary" id="carUpload" type="button">上传到设备</button>
+          <button class="btn btn-ghost" id="carRegen" type="button">重新调整</button>
+        </div>
+      </div>
+      <button class="btn btn-danger btn-block mt12" id="carReset" type="button">恢复默认车辆图片</button>
+    </div>
+
+    <div class="card">
+      <div class="cardhead"><h2>背景图片</h2><span class="meta" id="bgMeta">读取中…</span></div>
+      <p class="hint">仪表盘与锁车画面的全屏背景，铺在所有控件下方。建议按 320×240 裁剪，浏览器本地压缩后上传，重启自动加载。</p>
+      <div class="curimg" id="bgCurBox">
+        <span class="none" id="bgCurNone">未设置背景（使用页面底色）</span>
+        <img id="bgCurImg" alt="当前背景图片" hidden>
+      </div>
+      <label class="filebtn">选择本地图片裁剪<input type="file" id="bgFile" accept="image/*" hidden></label>
+      <div class="editor" id="bgEditor" hidden>
+        <div class="cropbox">
+          <canvas id="bgCv"></canvas>
+          <span class="cropTip">拖动图片平移 · 滑块缩放</span>
+        </div>
+        <label class="zoomrow"><span>缩放</span>
+          <input type="range" id="bgZoom" min="1" max="3" step="0.01" value="1">
+          <span class="num" id="bgZoomV">1.00×</span></label>
+        <div class="row2">
+          <label class="field"><span>输出尺寸</span>
+            <select id="bgSize">
+              <option value="320x240">320×240（满屏）</option>
+              <option value="240x180">240×180（省空间）</option>
+              <option value="160x120">160×120（更小）</option>
+            </select></label>
+          <label class="field"><span>颜色数</span>
+            <select id="bgColors">
+              <option value="128">128 色（推荐）</option>
+              <option value="64">64 色（更小）</option>
+              <option value="256">256 色（更好）</option>
+            </select></label>
+        </div>
+        <div class="btnrow">
+          <button class="btn btn-primary" id="bgGen" type="button">裁剪并压缩</button>
+          <button class="btn btn-ghost" id="bgCancel" type="button">取消</button>
+        </div>
+      </div>
+      <div class="result" id="bgResult" hidden>
+        <div class="resbox"><img id="bgOutImg" alt="压缩预览"></div>
+        <div class="resmeta" id="bgOutMeta"></div>
+        <div class="btnrow">
+          <button class="btn btn-primary" id="bgUpload" type="button">上传到设备</button>
+          <button class="btn btn-ghost" id="bgRegen" type="button">重新调整</button>
+        </div>
+      </div>
+      <button class="btn btn-danger btn-block mt12" id="bgReset" type="button">移除自定义背景</button>
+    </div>
+  </section>
+
   <section id="tabLog" hidden>
     <div class="logbar"><button class="btn btn-ghost" id="btnLog" type="button">刷新日志</button></div>
     <pre id="logView" class="num">暂无日志</pre>
@@ -213,6 +435,263 @@
 </div>
 
 <div id="toast"></div>
+
+<script>
+/* ------------------------------------------------------------------
+ * NBCompose —— 浏览器本地图片压缩
+ *   中位切分(median cut)自适应调色板 + 8-bit 索引 PNG + deflate(zlib)
+ *   纯前端无依赖: CompressionStream('deflate') 可用时用它, 否则退回 stored 块
+ *   encodePNG(imageData, { maxColors: 128, alpha: true }) →
+ *     Promise<{ bytes: Uint8Array, width, height, colors, transparent }>
+ * ------------------------------------------------------------------ */
+var NBCompose = (function () {
+  "use strict";
+
+  var crcTable = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(u8, start, end) {
+    var c = 0xffffffff;
+    for (var i = start; i < end; i++) c = (crcTable[(c ^ u8[i]) & 0xff] ^ (c >>> 8)) >>> 0;
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function adler32(u8) {
+    var a = 1, b = 0;
+    for (var i = 0; i < u8.length; i++) {
+      a = (a + u8[i]) % 65521;
+      b = (b + a) % 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  }
+
+  /* 无压缩 zlib 兜底(旧浏览器没有 CompressionStream 时使用) */
+  function storedZlib(u8) {
+    var blocks = Math.max(1, Math.ceil(u8.length / 65535));
+    var out = new Uint8Array(2 + blocks * 5 + u8.length + 4);
+    var p = 2, off = 0;
+    out[0] = 0x78; out[1] = 0x01;
+    if (u8.length === 0) {
+      out[p++] = 1; out[p++] = 0; out[p++] = 0; out[p++] = 0xff; out[p++] = 0xff;
+    }
+    while (off < u8.length) {
+      var len = Math.min(65535, u8.length - off);
+      var last = (off + len >= u8.length) ? 1 : 0;
+      out[p++] = last; /* BFINAL | BTYPE=00 */
+      out[p++] = len & 255; out[p++] = (len >>> 8) & 255;
+      out[p++] = (~len) & 255; out[p++] = ((~len) >>> 8) & 255;
+      out.set(u8.subarray(off, off + len), p);
+      p += len; off += len;
+    }
+    var ad = adler32(u8);
+    out[p++] = (ad >>> 24) & 255; out[p++] = (ad >>> 16) & 255;
+    out[p++] = (ad >>> 8) & 255; out[p++] = ad & 255;
+    return out.subarray(0, p);
+  }
+
+  function zlibDeflate(u8) {
+    if (typeof CompressionStream === "function") {
+      try {
+        var cs = new CompressionStream("deflate");
+        var writer = cs.writable.getWriter();
+        var ab = new Response(cs.readable).arrayBuffer();
+        var wp = writer.write(u8).then(function () { return writer.close(); });
+        return Promise.all([ab, wp]).then(function (r) {
+          return new Uint8Array(r[0]);
+        }).catch(function () {
+          return storedZlib(u8);
+        });
+      } catch (e) { /* fall through */ }
+    }
+    return Promise.resolve(storedZlib(u8));
+  }
+
+  function makeBox(items) {
+    var n = 0, sr = 0, sg = 0, sb = 0;
+    var rmin = 1e9, rmax = -1e9, gmin = 1e9, gmax = -1e9, bmin = 1e9, bmax = -1e9;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      n += it.n;
+      sr += it.r * it.n; sg += it.g * it.n; sb += it.b * it.n;
+      if (it.r < rmin) rmin = it.r; if (it.r > rmax) rmax = it.r;
+      if (it.g < gmin) gmin = it.g; if (it.g > gmax) gmax = it.g;
+      if (it.b < bmin) bmin = it.b; if (it.b > bmax) bmax = it.b;
+    }
+    return { items: items, n: n, r: sr / n, g: sg / n, b: sb / n,
+             rmin: rmin, rmax: rmax, gmin: gmin, gmax: gmax, bmin: bmin, bmax: bmax };
+  }
+
+  /* 15-bit 直方图 + 中位切分; 返回索引 PNG 用的调色板与 15-bit → 索引映射表 */
+  function quantize(data, w, h, maxColors, useAlpha) {
+    var n = w * h, i, p, a;
+    var cnt = new Uint32Array(32768);
+    var sr = new Float64Array(32768), sg = new Float64Array(32768), sb = new Float64Array(32768);
+    var hasTrans = false;
+
+    for (i = 0, p = 0; i < n; i++, p += 4) {
+      a = data[p + 3];
+      if (useAlpha && a < 128) { hasTrans = true; continue; }
+      var r = data[p], g = data[p + 1], b = data[p + 2];
+      var key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      cnt[key]++; sr[key] += r; sg[key] += g; sb[key] += b;
+    }
+
+    var opaqueMax = Math.max(1, Math.min(256, maxColors) - (hasTrans ? 1 : 0));
+    var buckets = [];
+    for (var k = 0; k < 32768; k++) {
+      if (cnt[k]) buckets.push({ key: k, n: cnt[k], r: sr[k] / cnt[k], g: sg[k] / cnt[k], b: sb[k] / cnt[k] });
+    }
+    if (buckets.length === 0) {
+      return { transparent: hasTrans, palette: [[0, 0, 0]], map: new Uint8Array(32768) };
+    }
+
+    var boxes;
+    if (buckets.length <= opaqueMax) {
+      boxes = buckets.map(function (bk) { return makeBox([bk]); });
+    } else {
+      boxes = [makeBox(buckets)];
+      while (boxes.length < opaqueMax) {
+        var bi = -1, best = -1;
+        for (var j = 0; j < boxes.length; j++) {
+          var bx = boxes[j];
+          if (bx.items.length < 2) continue;
+          var range = Math.max(bx.rmax - bx.rmin, bx.gmax - bx.gmin, bx.bmax - bx.bmin);
+          var score = bx.n * range;
+          if (score > best) { best = score; bi = j; }
+        }
+        if (bi < 0) break;
+        var box = boxes[bi];
+        var dr = box.rmax - box.rmin, dg = box.gmax - box.gmin, db = box.bmax - box.bmin;
+        var ch = (dr >= dg && dr >= db) ? "r" : ((dg >= db) ? "g" : "b");
+        box.items.sort(function (x, y) { return x[ch] - y[ch]; });
+        var half = box.n / 2, acc = 0, cut = box.items.length - 1;
+        for (var t = 0; t < box.items.length - 1; t++) {
+          acc += box.items[t].n;
+          if (acc >= half) { cut = t + 1; break; }
+        }
+        if (cut < 1) cut = 1;
+        if (cut > box.items.length - 1) cut = box.items.length - 1;
+        boxes.splice(bi, 1, makeBox(box.items.slice(0, cut)), makeBox(box.items.slice(cut)));
+      }
+    }
+
+    var off = hasTrans ? 1 : 0;
+    var palette = hasTrans ? [[0, 0, 0]] : [];
+    for (var b2 = 0; b2 < boxes.length; b2++) {
+      var bb = boxes[b2];
+      palette.push([
+        Math.max(0, Math.min(255, Math.round(bb.r))),
+        Math.max(0, Math.min(255, Math.round(bb.g))),
+        Math.max(0, Math.min(255, Math.round(bb.b)))
+      ]);
+    }
+    if (palette.length > 256) palette.length = 256;
+
+    var map = new Uint8Array(32768);
+    for (var u = 0; u < buckets.length; u++) {
+      var bk = buckets[u], bestD = 1e18, bestI = 0;
+      for (var v = 0; v < boxes.length; v++) {
+        var bx2 = boxes[v];
+        var rr = bk.r - bx2.r, gg = bk.g - bx2.g, b3 = bk.b - bx2.b;
+        var d2 = rr * rr * 3 + gg * gg * 6 + b3 * b3; /* 近似人眼权重 */
+        if (d2 < bestD) { bestD = d2; bestI = v; }
+      }
+      map[bk.key] = Math.min(255, bestI + off);
+    }
+    return { transparent: hasTrans, palette: palette, map: map };
+  }
+
+  function encodePNG(imgData, opt) {
+    opt = opt || {};
+    var d = imgData.data, w = imgData.width, h = imgData.height;
+    var useAlpha = opt.alpha !== false;
+    var maxColors = opt.maxColors || 128;
+    var q = quantize(d, w, h, maxColors, useAlpha);
+    var off = q.transparent ? 1 : 0;
+
+    /* 每行: 1 字节 filter(0=None) + w 个调色板索引; 透明像素固定索引 0 */
+    var rows = new Uint8Array((w + 1) * h);
+    var p = 0;
+    for (var y = 0; y < h; y++) {
+      rows[p++] = 0;
+      var rb = y * w * 4;
+      for (var x = 0; x < w; x++) {
+        var i = rb + x * 4;
+        if (q.transparent && d[i + 3] < 128) {
+          rows[p++] = 0;
+        } else {
+          var key = ((d[i] >> 3) << 10) | ((d[i + 1] >> 3) << 5) | (d[i + 2] >> 3);
+          var idx = q.map[key] === 0 ? off : q.map[key];
+          rows[p++] = idx;
+        }
+      }
+    }
+
+    return zlibDeflate(rows).then(function (idat) {
+      var sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      function chunk(type, data) {
+        var out = new Uint8Array(12 + data.length);
+        var dv = new DataView(out.buffer);
+        dv.setUint32(0, data.length, false);
+        for (var c = 0; c < 4; c++) out[4 + c] = type.charCodeAt(c);
+        out.set(data, 8);
+        dv.setUint32(8 + data.length, crc32(out, 4, 8 + data.length), false);
+        return out;
+      }
+
+      var ihdr = new Uint8Array(13);
+      var dvh = new DataView(ihdr.buffer);
+      dvh.setUint32(0, w, false);
+      dvh.setUint32(4, h, false);
+      ihdr[8] = 8;  /* bit depth */
+      ihdr[9] = 3;  /* color type: indexed palette */
+      ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+
+      var plte = new Uint8Array(q.palette.length * 3);
+      for (var pi = 0; pi < q.palette.length; pi++) {
+        plte[pi * 3] = q.palette[pi][0];
+        plte[pi * 3 + 1] = q.palette[pi][1];
+        plte[pi * 3 + 2] = q.palette[pi][2];
+      }
+
+      var parts = [sig, chunk("IHDR", ihdr), chunk("PLTE", plte)];
+      if (q.transparent) {
+        var trns = new Uint8Array(q.palette.length);
+        trns[0] = 0;
+        for (var ti = 1; ti < trns.length; ti++) trns[ti] = 255;
+        parts.push(chunk("tRNS", trns));
+      }
+      parts.push(chunk("IDAT", idat));
+      parts.push(chunk("IEND", new Uint8Array(0)));
+
+      var total = 0, n;
+      for (n = 0; n < parts.length; n++) total += parts[n].length;
+      var bytes = new Uint8Array(total), at = 0;
+      for (n = 0; n < parts.length; n++) { bytes.set(parts[n], at); at += parts[n].length; }
+      return {
+        bytes: bytes, width: w, height: h,
+        colors: q.palette.length, transparent: q.transparent,
+        rawSize: rows.length, compressed: idat.length
+      };
+    });
+  }
+
+  return {
+    encodePNG: encodePNG,
+    _crc32: crc32,
+    _storedZlib: storedZlib,
+    _quantize: quantize
+  };
+})();
+if (typeof module !== "undefined" && module.exports) { module.exports = NBCompose; }
+</script>
 
 <script>
 (function () {
@@ -241,6 +720,7 @@
   var tabs = [
     { btn: $("tabBtnDash"), panel: $("tabDash") },
     { btn: $("tabBtnScan"), panel: $("tabScan") },
+    { btn: $("tabBtnTheme"), panel: $("tabTheme") },
     { btn: $("tabBtnLog"), panel: $("tabLog") }
   ];
   tabs.forEach(function (t) {
@@ -250,7 +730,8 @@
         x.btn.classList.toggle("on", on);
         x.panel.hidden = !on;
       });
-      if (t === tabs[2]) loadLogs();
+      if (t.btn.id === "tabBtnLog") loadLogs();
+      if (t.btn.id === "tabBtnTheme") refreshThemeTab();
     });
   });
 
@@ -529,6 +1010,463 @@
       .finally(function () { loadingLogs = false; });
   }
   $("btnLog").addEventListener("click", loadLogs);
+
+  /* ============================================================
+   * 个性化: 配色方案
+   * ============================================================ */
+  var TKEYS = ["bg", "panel", "track", "text", "dim", "accent", "amber",
+               "green", "orange", "red", "stale", "spark", "sparkBoost"];
+  var TLABEL = {
+    bg: "页面底色", panel: "磁贴背景", track: "底槽 / 轨道", text: "主文字",
+    dim: "次要文字", accent: "主强调色（环/进度）", amber: "琥珀（锁车 / 中速）",
+    green: "绿色（回收 / 在线）", orange: "橙色（驱动功率）", red: "红色（高速 / 告警）",
+    stale: "灰色（离线环）", spark: "粒子常态色", sparkBoost: "加速粒子色"
+  };
+  var TDEF = {
+    bg: "0b1015", panel: "151e27", track: "1e2a35", text: "e8f1f6", dim: "74848f",
+    accent: "00c896", amber: "f5a623", green: "36c26e", orange: "ff9f43",
+    red: "e0555a", stale: "3c4a57", spark: "c6f5e6", sparkBoost: "ff4bd8"
+  };
+  var PRESETS = [
+    { name: "默认暗夜", c: TDEF },
+    { name: "极光蓝海", c: {
+      bg: "07101c", panel: "112233", track: "1c3350", text: "eaf2ff", dim: "7089a8",
+      accent: "22d3ee", amber: "fbbf24", green: "34d399", orange: "fb923c",
+      red: "f87171", stale: "334155", spark: "cffafe", sparkBoost: "ff4bd8" } },
+    { name: "赛道赤焰", c: {
+      bg: "120a0a", panel: "241416", track: "3a2020", text: "f8ecec", dim: "9c8686",
+      accent: "ff5a36", amber: "f5b942", green: "3ddc97", orange: "ff9f43",
+      red: "ff3b30", stale: "473030", spark: "ffe3d6", sparkBoost: "ff2d55" } },
+    { name: "抹茶森林", c: {
+      bg: "0c1410", panel: "16241c", track: "22342a", text: "ebf5ee", dim: "7d9686",
+      accent: "34d399", amber: "e8b339", green: "2ecc71", orange: "f2994a",
+      red: "e05a5a", stale: "3b4d42", spark: "d8f5e2", sparkBoost: "d946ef" } },
+    { name: "复古琥珀", c: {
+      bg: "100d08", panel: "201a10", track: "3a2f1c", text: "f5e6c8", dim: "a08b64",
+      accent: "f5a623", amber: "f5a623", green: "d4b483", orange: "f5a623",
+      red: "e0555a", stale: "4a3d28", spark: "f5e6c8", sparkBoost: "ff6b35" } }
+  ];
+
+  var theme = {};
+  TKEYS.forEach(function (k) { theme[k] = TDEF[k]; });
+  var themeDirty = false;
+  var themeInputs = {};
+
+  function normHex(s) {
+    var m = String(s || "").replace(/^\s+|\s+$/g, "").replace(/^#/, "").match(/^[0-9a-fA-F]{6}$/);
+    return m ? m[0].toLowerCase() : null;
+  }
+  function sameTheme(a, b) {
+    for (var i = 0; i < TKEYS.length; i++) {
+      if (normHex(a[TKEYS[i]]) !== normHex(b[TKEYS[i]])) return false;
+    }
+    return true;
+  }
+  function applyPreview() {
+    var pv = $("pv");
+    TKEYS.forEach(function (k) { pv.style.setProperty("--p-" + k, "#" + theme[k]); });
+    var chips = $("presets").querySelectorAll(".chip");
+    Array.prototype.forEach.call(chips, function (b) {
+      b.classList.toggle("on", sameTheme(PRESETS[+b.getAttribute("data-i")].c, theme));
+    });
+  }
+  function syncThemeInputs() {
+    TKEYS.forEach(function (k) {
+      var pair = themeInputs[k];
+      if (!pair) return;
+      pair.col.value = "#" + theme[k];
+      pair.hex.value = theme[k];
+    });
+  }
+  function setThemeData(data) {
+    if (!data) return;
+    TKEYS.forEach(function (k) {
+      var h = normHex(data[k]);
+      if (h) theme[k] = h;
+    });
+    syncThemeInputs();
+    applyPreview();
+  }
+  function markThemeDirty() {
+    themeDirty = true;
+    $("themeMeta").textContent = "有修改，未保存";
+  }
+  function buildThemeUI() {
+    var grid = $("colorGrid");
+    TKEYS.forEach(function (k) {
+      var row = document.createElement("label");
+      row.className = "crow";
+      var nm = document.createElement("span");
+      nm.className = "cl";
+      nm.appendChild(document.createTextNode(TLABEL[k]));
+      var ck = document.createElement("span");
+      ck.className = "ck";
+      ck.textContent = k;
+      nm.appendChild(ck);
+
+      var col = document.createElement("input");
+      col.type = "color"; col.value = "#" + theme[k];
+      col.setAttribute("aria-label", TLABEL[k]);
+      var hex = document.createElement("input");
+      hex.type = "text"; hex.className = "hex"; hex.maxLength = 7;
+      hex.value = theme[k]; hex.spellcheck = false; hex.autocomplete = "off";
+      hex.setAttribute("autocapitalize", "off");
+
+      col.addEventListener("input", function () {
+        theme[k] = col.value.slice(1).toLowerCase();
+        hex.value = theme[k];
+        markThemeDirty(); applyPreview();
+      });
+      hex.addEventListener("change", function () {
+        var h = normHex(hex.value);
+        if (!h) { hex.value = theme[k]; toast("请输入 6 位十六进制颜色", false); return; }
+        theme[k] = h; col.value = "#" + h; hex.value = h;
+        markThemeDirty(); applyPreview();
+      });
+      hex.addEventListener("keydown", function (e) { if (e.key === "Enter") hex.blur(); });
+
+      row.appendChild(nm); row.appendChild(col); row.appendChild(hex);
+      grid.appendChild(row);
+      themeInputs[k] = { col: col, hex: hex };
+    });
+
+    var pr = $("presets");
+    PRESETS.forEach(function (ps, i) {
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "chip"; b.textContent = ps.name;
+      b.setAttribute("data-i", String(i));
+      b.addEventListener("click", function () {
+        TKEYS.forEach(function (k) { theme[k] = ps.c[k]; });
+        syncThemeInputs(); markThemeDirty(); applyPreview();
+      });
+      pr.appendChild(b);
+    });
+  }
+
+  function loadThemeFromDevice() {
+    return api("/theme").then(function (j) {
+      if (j && j.code === 1) {
+        if (j.data) setThemeData(j.data);
+        if (j.images) updateImgInfo(j.images);
+        themeDirty = false;
+        $("themeMeta").textContent = "已同步设备";
+      } else {
+        $("themeMeta").textContent = (j && j.msg) || "读取失败";
+      }
+    }).catch(function () { $("themeMeta").textContent = "未连接，无法读取"; });
+  }
+  function refreshThemeTab() {
+    if (!themeDirty) loadThemeFromDevice();
+  }
+
+  function postTheme(payload) {
+    return fetch("/theme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) { return r.json(); });
+  }
+  $("btnThemeSave").addEventListener("click", function () {
+    var btn = this;
+    btn.disabled = true;
+    postTheme(theme).then(function (j) {
+      if (j && j.code === 1) {
+        if (j.data) setThemeData(j.data);
+        if (j.images) updateImgInfo(j.images);
+        themeDirty = false;
+        $("themeMeta").textContent = "已保存 · 实时生效";
+        toast(j.msg || "配色已应用", true);
+      } else toast((j && j.msg) || "保存失败", false);
+    }).catch(function () { toast("请求失败", false); })
+      .finally(function () { btn.disabled = false; });
+  });
+  $("btnThemeReset").addEventListener("click", function () {
+    if (!window.confirm("恢复默认配色？设备上的自定义配色将被删除。")) return;
+    var btn = this;
+    btn.disabled = true;
+    postTheme({ reset: true }).then(function (j) {
+      if (j && j.code === 1) {
+        if (j.data) setThemeData(j.data);
+        if (j.images) updateImgInfo(j.images);
+        themeDirty = false;
+        $("themeMeta").textContent = "已恢复默认";
+        toast(j.msg || "已恢复默认配色", true);
+      } else toast((j && j.msg) || "操作失败", false);
+    }).catch(function () { toast("请求失败", false); })
+      .finally(function () { btn.disabled = false; });
+  });
+
+  /* ============================================================
+   * 个性化: 图片裁剪 + 压缩 + 上传
+   * ============================================================ */
+  function fmtSize(n) {
+    n = n || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1024 / 1024).toFixed(2) + " MB";
+  }
+  function escHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function updateImgInfo(images) {
+    if (!images) return;
+    ["car", "bg"].forEach(function (kind) {
+      var info = images[kind];
+      if (!info) return;
+      var img = $(kind + "CurImg"), none = $(kind + "CurNone");
+      var meta = $(kind + "Meta"), rst = $(kind + "Reset");
+      meta.textContent = info.custom
+        ? ("自定义 · " + fmtSize(info.size))
+        : (kind === "car" ? ("内置默认 · " + fmtSize(info.size)) : "未设置");
+      rst.disabled = !info.custom;
+      if (info.custom || kind === "car") {
+        none.hidden = true;
+        img.hidden = false;
+        img.onerror = function () {
+          img.hidden = true;
+          none.hidden = false;
+          none.textContent = "图片加载失败";
+        };
+        img.src = "/img?type=" + kind + "&v=" + encodeURIComponent(info.ver || String(Date.now()));
+      } else {
+        img.hidden = true;
+        img.removeAttribute("src");
+        none.hidden = false;
+        none.textContent = "未设置背景（使用页面底色）";
+      }
+    });
+  }
+
+  function makeImageTool(kind, cfg) {
+    var el = {};
+    ["File", "Cv", "Editor", "Zoom", "ZoomV", "Size", "Colors", "Gen", "Cancel",
+     "Result", "OutImg", "OutMeta", "Upload", "Regen", "Reset"].forEach(function (n) {
+      el[n] = $(kind + n);
+    });
+    var CW = cfg.w, CH = cfg.h;
+    el.Cv.width = CW; el.Cv.height = CH;
+    var ctx = el.Cv.getContext("2d");
+    var st = { img: null, fileSize: 0, fileName: "", zoom: 1, tx: 0, ty: 0,
+               drag: false, lx: 0, ly: 0, bytes: null, url: null };
+
+    function scale() {
+      return Math.max(CW / st.img.naturalWidth, CH / st.img.naturalHeight) * st.zoom;
+    }
+    function clampView() {
+      var s = scale(), iw = st.img.naturalWidth * s, ih = st.img.naturalHeight * s;
+      st.tx = Math.min(0, Math.max(CW - iw, st.tx));
+      st.ty = Math.min(0, Math.max(CH - ih, st.ty));
+    }
+    function draw() {
+      clampView();
+      ctx.clearRect(0, 0, CW, CH);
+      if (cfg.opaque) { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, CW, CH); }
+      var s = scale();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(st.img, st.tx, st.ty, st.img.naturalWidth * s, st.img.naturalHeight * s);
+    }
+    function setZoom(z) {
+      if (!st.img) return;
+      z = Math.max(1, Math.min(3, z || 1));
+      var oldS = scale();
+      var cxs = (CW / 2 - st.tx) / oldS, cys = (CH / 2 - st.ty) / oldS;
+      st.zoom = z;
+      var ns = scale();
+      st.tx = CW / 2 - cxs * ns;
+      st.ty = CH / 2 - cys * ns;
+      el.Zoom.value = z;
+      el.ZoomV.textContent = z.toFixed(2) + "×";
+      draw();
+    }
+    function resetView() {
+      st.zoom = 1;
+      var s = scale();
+      st.tx = (CW - st.img.naturalWidth * s) / 2;
+      st.ty = (CH - st.img.naturalHeight * s) / 2;
+      el.Zoom.value = 1;
+      el.ZoomV.textContent = "1.00×";
+      draw();
+    }
+    function closeAll() {
+      el.Editor.hidden = true;
+      el.Result.hidden = true;
+      st.img = null;
+    }
+
+    el.Zoom.addEventListener("input", function () {
+      setZoom(parseFloat(el.Zoom.value) || 1);
+    });
+
+    el.Cv.addEventListener("pointerdown", function (e) {
+      if (!st.img) return;
+      st.drag = true;
+      st.lx = e.clientX; st.ly = e.clientY;
+      try { el.Cv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      e.preventDefault();
+    });
+    el.Cv.addEventListener("pointermove", function (e) {
+      if (!st.drag || !st.img) return;
+      var rect = el.Cv.getBoundingClientRect();
+      var sx = CW / Math.max(1, rect.width), sy = CH / Math.max(1, rect.height);
+      st.tx += (e.clientX - st.lx) * sx;
+      st.ty += (e.clientY - st.ly) * sy;
+      st.lx = e.clientX; st.ly = e.clientY;
+      draw();
+      e.preventDefault();
+    });
+    function endDrag(e) {
+      if (!st.drag) return;
+      st.drag = false;
+      try { el.Cv.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    }
+    el.Cv.addEventListener("pointerup", endDrag);
+    el.Cv.addEventListener("pointercancel", endDrag);
+
+    el.File.addEventListener("change", function () {
+      var f = this.files && this.files[0];
+      if (!f) return;
+      if (!/^image\//.test(f.type)) { toast("请选择图片文件", false); return; }
+      if (f.size > 20 * 1024 * 1024) { toast("原图过大（超过 20MB），请先缩小", false); return; }
+      var url = URL.createObjectURL(f);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        st.img = img; st.fileSize = f.size; st.fileName = f.name;
+        st.bytes = null;
+        if (st.url) { URL.revokeObjectURL(st.url); st.url = null; }
+        el.File.value = "";
+        resetView();
+        el.Editor.hidden = false;
+        el.Result.hidden = true;
+        el.Upload.disabled = true;
+        if (el.Editor.scrollIntoView) {
+          try { el.Editor.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (err) { /* ignore */ }
+        }
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        el.File.value = "";
+        toast("图片无法解析，请换一张", false);
+      };
+      img.src = url;
+    });
+
+    el.Cancel.addEventListener("click", closeAll);
+    el.Regen.addEventListener("click", function () {
+      if (!st.img) return;
+      el.Result.hidden = true;
+      el.Editor.hidden = false;
+    });
+
+    el.Gen.addEventListener("click", function () {
+      if (!st.img) return;
+      var dims = String(el.Size.value).split("x");
+      var OW = parseInt(dims[0], 10), OH = parseInt(dims[1], 10);
+      var maxColors = parseInt(el.Colors.value, 10) || 128;
+      var out = document.createElement("canvas");
+      out.width = OW; out.height = OH;
+      var octx = out.getContext("2d");
+      if (cfg.opaque) { octx.fillStyle = "#000"; octx.fillRect(0, 0, OW, OH); }
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = "high";
+      var s = scale(), kx = OW / CW, ky = OH / CH;
+      octx.drawImage(st.img, st.tx * kx, st.ty * ky,
+        st.img.naturalWidth * s * kx, st.img.naturalHeight * s * ky);
+      var imgData;
+      try {
+        imgData = octx.getImageData(0, 0, OW, OH);
+      } catch (err) {
+        toast("无法读取图片像素", false);
+        return;
+      }
+      el.Gen.disabled = true;
+      el.Gen.textContent = "压缩中…";
+      NBCompose.encodePNG(imgData, { maxColors: maxColors, alpha: !cfg.opaque }).then(function (res) {
+        st.bytes = res.bytes;
+        var blob = new Blob([res.bytes], { type: "image/png" });
+        if (st.url) URL.revokeObjectURL(st.url);
+        st.url = URL.createObjectURL(blob);
+        el.OutImg.src = st.url;
+        var kb = res.bytes.length / 1024;
+        var warn = kb > 280 ? "<br>体积偏大，可能被设备拒绝，请减少颜色数或尺寸" : "";
+        el.OutMeta.innerHTML = "压缩后 <b>" + fmtSize(res.bytes.length) + "</b> · " +
+          OW + "×" + OH + " · " + res.colors + " 色" +
+          (res.transparent ? " · 含透明" : "") +
+          "<br>原图 " + fmtSize(st.fileSize) + "（" + escHtml(st.fileName) + "）" + warn;
+        el.Editor.hidden = true;
+        el.Result.hidden = false;
+        el.Upload.disabled = false;
+      }).catch(function (err) {
+        toast("压缩失败: " + ((err && err.message) || err), false);
+      }).finally(function () {
+        el.Gen.disabled = false;
+        el.Gen.textContent = "裁剪并压缩";
+      });
+    });
+
+    el.Upload.addEventListener("click", function () {
+      if (!st.bytes) return;
+      el.Upload.disabled = true;
+      el.Upload.textContent = "上传中…";
+      fetch("/upload?type=" + kind, {
+        method: "POST",
+        headers: { "Content-Type": "image/png" },
+        body: st.bytes
+      }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j && j.code === 1) {
+          toast(j.msg || "已上传并生效", true);
+          if (j.images) updateImgInfo(j.images);
+          closeAll();
+          el.Upload.disabled = true;
+        } else {
+          toast((j && j.msg) || "上传失败", false);
+          el.Upload.disabled = false;
+        }
+      }).catch(function () {
+        toast("上传失败：网络异常", false);
+        el.Upload.disabled = false;
+      }).finally(function () {
+        el.Upload.textContent = "上传到设备";
+      });
+    });
+
+    el.Reset.addEventListener("click", function () {
+      if (!window.confirm(cfg.resetTip)) return;
+      el.Reset.disabled = true;
+      fetch("/upload?type=" + kind + "&reset=1", { method: "POST" })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j && j.code === 1) {
+            toast(j.msg || "已恢复默认", true);
+            if (j.images) updateImgInfo(j.images);
+            closeAll();
+          } else {
+            toast((j && j.msg) || "操作失败", false);
+            el.Reset.disabled = false;
+          }
+        }).catch(function () {
+          toast("请求失败", false);
+          el.Reset.disabled = false;
+        });
+    });
+  }
+
+  /* ---------- 初始化个性化页 ---------- */
+  buildThemeUI();
+  applyPreview();
+  makeImageTool("car", {
+    w: 294, h: 200, opaque: false,
+    resetTip: "确定恢复默认车辆图片？（当前设备上的自定义车模会被删除）"
+  });
+  makeImageTool("bg", {
+    w: 320, h: 240, opaque: true,
+    resetTip: "确定移除自定义背景图片？"
+  });
+  loadThemeFromDevice();
 })();
 </script>
 </body>

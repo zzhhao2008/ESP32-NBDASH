@@ -11,7 +11,12 @@
 --     GET /setDev/<mac>/<name>  → 保存并连接(配对需车上短按 P 键)
 --     GET /cls                  → 清除已配对车辆
 --     GET /logs                 → 事件历史
---   注: startScan/getScanResults/applyDevice/clearDevice/hasCred 都由 main.lua 提供
+--     GET /theme                → 当前配色 + 自定义图片信息
+--     POST /theme               → 应用配色(body: JSON {bg:"0b1015",...} 或 {reset:1})
+--     POST /upload?type=car|bg  → 上传 PNG 图片(车模/背景); reset=1 恢复默认
+--     GET /img?type=car|bg      → 当前生效图片(PNG 二进制, 网页预览用)
+--   注: startScan/getScanResults/applyDevice/clearDevice/hasCred 都由 main.lua 提供;
+--       主题/图片的校验与落盘(根目录 /ui_theme.json /ui_images.json)由 ui.lua 提供
 ------------------------------------------------------------
 local AP_PASS_KEY = "ap_pass" -- AP 口令持久化 key
 local INDEX_PATH = "/luadb/index.html"
@@ -114,8 +119,27 @@ local function readPage()
     return nil
 end
 
+-- 查询串解析: "type=car&reset=1" → { type = "car", reset = "1" }
+local function parseQuery(q)
+    local out = {}
+    if type(q) ~= "string" or q == "" then
+        return out
+    end
+    for k, v in string.gmatch(q, "([^&=]+)=([^&]*)") do
+        out[urlDecode(k)] = urlDecode(v)
+    end
+    return out
+end
+
 local function jsonRes(t)
     return 200, { ["Content-Type"] = "application/json; charset=utf-8" }, json.encode(t)
+end
+
+local function pngRes(data)
+    return 200, {
+        ["Content-Type"] = "image/png",
+        ["Cache-Control"] = "no-store, max-age=0"
+    }, data
 end
 
 ------------------------------------------------------------
@@ -126,15 +150,18 @@ local function srv(fd, method, uri, headers, body)
         return 204, {}, ""
     end
 
-    local pathArr = split(uri, "/")
+    local reqPath, query = tostring(uri):match("^([^?]*)%??(.*)$")
+    reqPath = reqPath or tostring(uri)
+    query = query or ""
+    local pathArr = split(reqPath, "/")
     local cmd = pathArr[2]
     if cmd == nil then
         return jsonRes({ code = 0, msg = "参数错误" })
     end
 
-    -- 页面每秒轮询 /info, 不写日志(免得刷爆事件历史)
-    if cmd ~= "info" then
-        log.info("SRV", method, uri)
+    -- 页面每秒轮询 /info, 不写日志(免得刷爆事件历史); /img 预览同理不刷屏
+    if cmd ~= "info" and cmd ~= "img" then
+        log.info("SRV", method, reqPath, #(body or ""))
     end
 
     if cmd == "info" then
@@ -179,6 +206,73 @@ local function srv(fd, method, uri, headers, body)
         return jsonRes({ code = 1, msg = "已清除, 请在扫描页重新选择车辆" })
     elseif cmd == "logs" then
         return jsonRes({ code = 1, msg = "ok", data = hist })
+    elseif cmd == "theme" then
+        if method == "POST" then
+            if type(body) ~= "string" or #body == 0 then
+                return jsonRes({ code = 0, msg = "缺少配色数据" })
+            end
+            if #body > 4096 then
+                return jsonRes({ code = 0, msg = "配色数据过大" })
+            end
+            local okj, j = pcall(json.decode, body)
+            if not okj or type(j) ~= "table" then
+                return jsonRes({ code = 0, msg = "配色 JSON 格式错误" })
+            end
+            local ok, msg
+            if j.reset then
+                ok, msg = uiThemeReset()
+            else
+                ok, msg = uiThemeApply(j)
+            end
+            if not ok then
+                return jsonRes({ code = 0, msg = msg or "应用失败" })
+            end
+            record(string.format("配色更新: %s", tostring(msg)))
+            return jsonRes({
+                code = 1, msg = msg or "已应用",
+                data = uiThemeGet(), images = uiImageInfo()
+            })
+        end
+        return jsonRes({ code = 1, msg = "ok", data = uiThemeGet(), images = uiImageInfo() })
+    elseif cmd == "upload" then
+        if method ~= "POST" then
+            return jsonRes({ code = 0, msg = "请使用 POST 上传" })
+        end
+        local q = parseQuery(query)
+        local kind = q.type
+        if kind ~= "car" and kind ~= "bg" then
+            return jsonRes({ code = 0, msg = "type 需为 car 或 bg" })
+        end
+        if q.reset == "1" or q.reset == "true" then
+            local ok, msg = uiImageReset(kind)
+            if ok then
+                record(string.format("恢复默认%s图片", kind == "car" and "车辆" or "背景"))
+            end
+            return jsonRes({ code = ok and 1 or 0, msg = msg or "", images = uiImageInfo() })
+        end
+        local ok, msg = uiImageSave(kind, body)
+        if not ok then
+            return jsonRes({ code = 0, msg = msg or "保存失败" })
+        end
+        record(string.format("上传%s图片 %dB", kind == "car" and "车辆" or "背景", #(body or "")))
+        return jsonRes({
+            code = 1, msg = "已上传并生效",
+            data = { kind = kind, size = #body, path = msg },
+            images = uiImageInfo()
+        })
+    elseif cmd == "img" then
+        local q = parseQuery(query)
+        local p = uiImagePath(q.type)
+        if not p then
+            return 404, { ["Content-Type"] = "application/json; charset=utf-8" },
+                json.encode({ code = 0, msg = "暂无图片" })
+        end
+        local ok, data = pcall(io.readFile, p)
+        if not ok or type(data) ~= "string" or #data == 0 then
+            return 404, { ["Content-Type"] = "application/json; charset=utf-8" },
+                json.encode({ code = 0, msg = "读取图片失败" })
+        end
+        return pngRes(data)
     end
 
     return jsonRes({ code = 0, msg = "未知操作: " .. tostring(cmd) })

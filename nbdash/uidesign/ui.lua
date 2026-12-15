@@ -23,8 +23,15 @@ ui.elems = {}   -- 兼容 main.lua 的 setVisible(ui.elems, ...)
 
 ------------------------------------------------------------
 -- 配色 / 字体
+--   默认配色见 THEME_DEFAULT; 网页「个性化」保存后写入根目录 /ui_theme.json,
+--   启动加载时覆盖 C 中对应项(掉电保持)
 ------------------------------------------------------------
-local C = {
+UI_THEME_FILE = "/ui_theme.json"     -- 自定义配色(可写根目录, 非 /luadb)
+UI_IMG_MANIFEST = "/ui_images.json"  -- 自定义图片清单(文件名/序号, 避免 LVGL 图片缓存命中旧文件)
+
+local THEME_KEYS = { "bg", "panel", "track", "text", "dim", "accent", "amber",
+    "green", "orange", "red", "stale", "spark", "sparkBoost" }
+local THEME_DEFAULT = {
     bg = 0x0b1015,
     panel = 0x151e27,
     track = 0x1e2a35,
@@ -39,6 +46,98 @@ local C = {
     spark = 0xc6f5e6, -- 粒子
     sparkBoost = 0xff4bd8 -- 粒子: 加速中或功率 > 2000W 时转紫红
 }
+local C = {}
+for k, v in pairs(THEME_DEFAULT) do
+    C[k] = v
+end
+
+local function parseColor(v)
+    if type(v) == "number" then
+        v = math.floor(v)
+        if v >= 0 and v <= 0xffffff then
+            return v
+        end
+    elseif type(v) == "string" then
+        local h = v:match("^#?(%x%x%x%x%x%x)$")
+        if h then
+            return tonumber(h, 16)
+        end
+    end
+    return nil
+end
+
+local function fileExists(p)
+    return (io and io.exists) and io.exists(p) and true or false
+end
+
+-- 启动加载: 根目录 /ui_theme.json → 覆盖默认配色
+local function loadThemeFromFile()
+    if not (io and io.readFile and fileExists(UI_THEME_FILE) and json and json.decode) then
+        return
+    end
+    local ok, s = pcall(io.readFile, UI_THEME_FILE)
+    if not ok or type(s) ~= "string" or #s == 0 then
+        return
+    end
+    local ok2, t = pcall(json.decode, s)
+    if not ok2 or type(t) ~= "table" then
+        log.warn("nbdash", "主题文件解析失败, 使用默认配色")
+        return
+    end
+    for k, v in pairs(t) do
+        if THEME_DEFAULT[k] ~= nil then
+            local c = parseColor(v)
+            if c then
+                C[k] = c
+            end
+        end
+    end
+    log.info("nbdash", "已加载自定义配色", UI_THEME_FILE)
+end
+
+-- 启动加载: 根目录 /ui_images.json → 当前自定义车模/背景图路径
+local manifest = { car = nil, bg = nil, seq = 0 }
+local function loadManifest()
+    if not (io and io.readFile and fileExists(UI_IMG_MANIFEST) and json and json.decode) then
+        return
+    end
+    local ok, s = pcall(io.readFile, UI_IMG_MANIFEST)
+    if not ok or type(s) ~= "string" or #s == 0 then
+        return
+    end
+    local ok2, t = pcall(json.decode, s)
+    if not ok2 or type(t) ~= "table" then
+        log.warn("nbdash", "图片清单解析失败, 使用默认图片")
+        return
+    end
+    local seq = tonumber(t.seq) or 0
+    if seq < 0 or seq > 100000000 then
+        seq = 0
+    end
+    manifest.seq = math.floor(seq)
+    for _, kind in ipairs({ "car", "bg" }) do
+        local p = t[kind]
+        if type(p) == "string" and p:match("^/ui_" .. kind .. "_%d+%.png$") and fileExists(p) then
+            manifest[kind] = p
+        end
+    end
+    if manifest.car or manifest.bg then
+        log.info("nbdash", "已加载自定义图片", manifest.car or "-", manifest.bg or "-")
+    end
+end
+
+local function saveManifest()
+    if not (io and io.writeFile and json and json.encode) then
+        return false
+    end
+    local ok, r = pcall(io.writeFile, UI_IMG_MANIFEST, json.encode({
+        car = manifest.car, bg = manifest.bg, seq = manifest.seq
+    }))
+    return ok and r and true or false
+end
+
+loadThemeFromFile()
+loadManifest()
 
 local F = {
     z12 = lvgl.font_get("opposans_m_12"),
@@ -69,8 +168,16 @@ local BBAR_DY = -8 -- 电量条相对磁贴底边的偏移(负数=往上收)
 --   锁车: 仪表淡出 → 小锁在屏幕正中浮现 → 小锁滑到左侧 + 车辆从右侧进场
 --   解锁: 车辆原路退出 + 小锁滑到正中后消失 → 仪表淡入
 ------------------------------------------------------------
-local CAR_IMG = "/luadb/car.png" -- 车模 294x200(浅色车壳, 取自 pmodeui/car_nz.png), PNG 带透明底
+local CAR_IMG = "/luadb/car.png" -- 车模 294x200(浅色车壳, 取自 pmodeui/car_nz.png), PNG 带透明底(默认)
 local LOCK_IMG = "/luadb/lock.png" -- 小锁 40x52(白色, previews/_gen_lock.py 生成)
+
+-- 当前车模: 网页上传过自定义图片则用根目录里的新图, 否则用内置 car.png
+local function currentCarPath()
+    return manifest.car or CAR_IMG
+end
+local function currentBgPath()
+    return manifest.bg
+end
 local CAR_X, CAR_Y = 120, 20 -- 停留位(图右半截在屏幕外, 只露车身)
 local CAR_OFF_X = 320 -- 场外: 图左边缘贴住屏幕右边界
 local LOCK_W, LOCK_H = 40, 52 -- 小锁位图尺寸(与 lock.png 一致, 只用于算正中位)
@@ -127,6 +234,13 @@ local P = {
 ------------------------------------------------------------
 local host = lvgl.scr_act() -- 控件父对象(建好 cont 后切换为 cont)
 
+-- 主题相关控件登记(网页改配色时无需重建 UI, 直接改样式)
+local skin = { dim = {}, panel = {}, track = {}, barbg = {}, cfg = {} }
+local function skinAdd(list, o)
+    list[#list + 1] = o
+    return o
+end
+
 local function setColor(o, c)
     lvgl.obj_set_style_local_text_color(o, lvgl.LABEL_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(c))
 end
@@ -151,7 +265,7 @@ local function mkCap(tile, txt)
     setFont(o, F.z12)
     setColor(o, C.dim)
     lvgl.obj_align(o, tile, lvgl.ALIGN_IN_TOP_LEFT, CAP_X, CAP_Y)
-    return o
+    return skinAdd(skin.dim, o)
 end
 
 -- 磁贴数值(22px, 左对齐; 变长不影响排版)
@@ -171,7 +285,7 @@ local function mkSub(tile, txt)
     setFont(o, F.z12)
     setColor(o, C.dim)
     lvgl.obj_align(o, tile, lvgl.ALIGN_IN_TOP_RIGHT, -CAP_X, CAP_Y)
-    return o
+    return skinAdd(skin.dim, o)
 end
 
 local function realignSub(o, tile)
@@ -187,7 +301,7 @@ local function mkTile(x, y, w, h)
     lvgl.obj_set_style_local_bg_color(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.panel))
     lvgl.obj_set_style_local_border_width(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
     lvgl.obj_set_style_local_pad_all(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
-    return o
+    return skinAdd(skin.panel, o)
 end
 
 -- 240° 环(150 -> 30, 开口朝下)的一个弧对象
@@ -264,7 +378,9 @@ local g = {
     scene = "none", -- "none" 等遥测 / "dash" 仪表 / "lock" 锁车画面(小锁+车)
     sceneBusy = false, -- 场景切换动画播放中(忽略新请求)
     lockKnown = false, -- 是否已经知道锁车状态(第一份遥测之后)
-    carFirst = true -- 第一份快照只落位, 不播动画
+    carFirst = true, -- 第一份快照只落位, 不播动画
+    lastInfo = nil, -- 最近一份遥测(改配色后重绘用)
+    clearMsg = nil -- 最近一次清屏提示(dashClear)
 }
 
 local parts = {}
@@ -500,6 +616,7 @@ end
 ------------------------------------------------------------
 function buildUI()
     ui.elems = ui.elems or {}
+    ui.scr = lvgl.scr_act()
     lvgl.obj_set_style_local_bg_color(host, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.bg))
 
     -- 仪表盘根容器: 入场动画整体平移 + 淡入(opaque → 子控件一起变)
@@ -514,6 +631,18 @@ function buildUI()
     ui.cont = cont
     ui.contSlide = mkSlider(cont)
     ui.elems[1] = cont
+
+    -- 自定义背景图: 压在容器最底层(仪表/锁车/车模都在它之上);
+    -- 启动时若根目录清单里有已上传的背景图就加载, 否则保持隐藏
+    local bgImg = lvgl.img_create(cont, nil)
+    lvgl.obj_set_pos(bgImg, 0, 0)
+    lvgl.obj_set_hidden(bgImg, true)
+    ui.bgImg = bgImg
+    local bgPath = currentBgPath()
+    if bgPath then
+        lvgl.img_set_src(bgImg, bgPath)
+        lvgl.obj_set_hidden(bgImg, false)
+    end
 
     -- 仪表层: 所有读数控件挂这里, 锁车时整层藏起来(只留小锁 + 车模)
     local dash = lvgl.cont_create(cont, nil)
@@ -553,7 +682,7 @@ function buildUI()
     end
 
     -- 速度环: 底槽 + 指示弧
-    ui.trk = mkArc(100, C.track)
+    ui.trk = skinAdd(skin.track, mkArc(100, C.track))
     ui.arc = mkArc(0, C.accent)
 
     -- 环内: 大号车速 + 下方的 km/h + 行驶状态
@@ -569,6 +698,7 @@ function buildUI()
     setFont(ui.unit, F.z12)
     setColor(ui.unit, C.dim)
     lvgl.obj_align(ui.unit, ui.arc, lvgl.ALIGN_CENTER, 0, UNIT_DY)
+    skinAdd(skin.dim, ui.unit)
 
     ui.state = lvgl.label_create(host, nil)
     lvgl.label_set_text(ui.state, "")
@@ -589,6 +719,7 @@ function buildUI()
     lvgl.obj_set_style_local_radius(pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, PBAR_H / 2)
     lvgl.obj_set_style_local_bg_color(pbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.dim))
     ui.pbar = pbar
+    skinAdd(skin.barbg, pbar)
 
     ui.pwr = lvgl.label_create(host, nil)
     lvgl.label_set_text(ui.pwr, "--")
@@ -623,6 +754,7 @@ function buildUI()
     setFont(ui.vBatUnit, F.z16)
     setColor(ui.vBatUnit, C.dim)
     lvgl.obj_align(ui.vBatUnit, ui.vBat, lvgl.ALIGN_OUT_RIGHT_MID, 2, 14)
+    skinAdd(skin.dim, ui.vBatUnit)
 
     local bbar = lvgl.bar_create(host, nil)
     lvgl.obj_set_size(bbar, 108, 6)
@@ -636,6 +768,7 @@ function buildUI()
     lvgl.obj_set_style_local_radius(bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, 3)
     lvgl.obj_set_style_local_bg_color(bbar, lvgl.BAR_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.accent))
     ui.bbar = bbar
+    skinAdd(skin.barbg, bbar)
 
     -- 锁车场景层: 白色小锁(位图) + 车模(建在仪表层之后 → z 序压在仪表之上)
     host = cont
@@ -646,7 +779,7 @@ function buildUI()
     ui.lockRun = mkTween(lock, LOCK_CY)
 
     local car = lvgl.img_create(host, nil)
-    lvgl.img_set_src(car, CAR_IMG)
+    lvgl.img_set_src(car, currentCarPath()) -- 启动时加载自定义车模(无则内置 /luadb/car.png)
     lvgl.obj_set_pos(car, CAR_OFF_X, CAR_Y)
     lvgl.obj_set_style_local_opa_scale(car, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
     lvgl.obj_set_hidden(car, true)
@@ -839,6 +972,7 @@ end
 ------------------------------------------------------------
 function updateDash(info)
     g.stale = false
+    g.lastInfo = info
     g.spdT = clamp(info.speed or 0, 0, 999)
     g.pwT = info.power or 0
     if info.battery ~= nil then
@@ -920,11 +1054,13 @@ end
 ------------------------------------------------------------
 -- 断链清空读数, 保留骨架
 ------------------------------------------------------------
-function dashClear(msg)
+function dashClear(msg, color)
     if ui.arc == nil then
         return
     end
     g.stale = true
+    g.lastInfo = nil
+    g.clearMsg = msg or "离线"
     g.spdT, g.spd, g.pwT, g.pw = 0, 0, 0, 0
     g.prevSpd, g.accel, g.boost = 0, 0, false
     g.locked = false
@@ -943,7 +1079,7 @@ function dashClear(msg)
     setColor(ui.pwr, C.dim)
     lvgl.obj_align(ui.pwr, ui.arc, lvgl.ALIGN_CENTER, 0, PWR_DY)
     lvgl.label_set_text(ui.state, msg or "离线")
-    setColor(ui.state, C.dim)
+    setColor(ui.state, color or C.dim)
     lvgl.obj_align(ui.state, ui.arc, lvgl.ALIGN_CENTER, 0, STATE_DY)
     lvgl.label_set_text(ui.gear, "—")
     setColor(ui.gear, C.dim)
@@ -1000,31 +1136,32 @@ local function buildConfig()
     lvgl.obj_set_style_local_border_width(c, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
     ui.cfg = c
 
-    local function lab(txt, font, col, align, dx, dy)
+    local function lab(txt, font, colKey, align, dx, dy)
         local o = lvgl.label_create(c, nil)
         lvgl.label_set_text(o, txt)
         setFont(o, font)
-        setColor(o, col)
+        setColor(o, C[colKey])
         lvgl.obj_align(o, c, align, dx, dy)
+        skin.cfg[#skin.cfg + 1] = { o = o, role = colKey }
         return o
     end
 
-    lab("首次配置", F.z16, C.text, lvgl.ALIGN_IN_TOP_MID, 0, 3)
+    lab("首次配置", F.z16, "text", lvgl.ALIGN_IN_TOP_MID, 0, 3)
 
     -- 先用已知信息生成(Wi-Fi 口令在模块加载时就有了), SSID 等 AP 起来后 refreshCfg 回填
     local ssid0 = AP_SSID or "DASH"
     local pass0 = AP_PASS or "--------"
     ui.cfgQR1 = mkQR(c, 26, 22, "WIFI:T:WPA;S:" .. ssid0 .. ";P:" .. pass0 .. ";;")
     ui.cfgQR2 = mkQR(c, 194, 22, "http://192.168.4.1/")
-    lab("① 加入 Wi-Fi", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, -84, 126)
-    lab("② 打开配置页", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 84, 126)
+    lab("① 加入 Wi-Fi", F.z12, "dim", lvgl.ALIGN_IN_TOP_MID, -84, 126)
+    lab("② 打开配置页", F.z12, "dim", lvgl.ALIGN_IN_TOP_MID, 84, 126)
 
-    ui.cfgSsid = lab(ssid0, F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 0, 143)
-    ui.cfgPass = lab("密码 " .. pass0, F.z12, C.text, lvgl.ALIGN_IN_TOP_MID, 0, 159)
-    lab("http://192.168.4.1/", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 0, 175)
+    ui.cfgSsid = lab(ssid0, F.z12, "dim", lvgl.ALIGN_IN_TOP_MID, 0, 143)
+    ui.cfgPass = lab("密码 " .. pass0, F.z12, "text", lvgl.ALIGN_IN_TOP_MID, 0, 159)
+    lab("http://192.168.4.1/", F.z12, "dim", lvgl.ALIGN_IN_TOP_MID, 0, 175)
 
-    ui.cfgSta = lab("等待手机配置", F.z16, C.accent, lvgl.ALIGN_IN_TOP_MID, 0, 192)
-    lab("配置完成后自动进入仪表盘", F.z12, C.dim, lvgl.ALIGN_IN_TOP_MID, 0, 216)
+    ui.cfgSta = lab("等待手机配置", F.z16, "accent", lvgl.ALIGN_IN_TOP_MID, 0, 192)
+    lab("配置完成后自动进入仪表盘", F.z12, "dim", lvgl.ALIGN_IN_TOP_MID, 0, 216)
 
     lvgl.obj_set_hidden(c, true)
     ui.cfgOn = false
@@ -1070,7 +1207,9 @@ function setCfgSta(txt, color)
     if ui.cfgSta == nil then
         return
     end
-    lvgl.label_set_text(ui.cfgSta, tostring(txt or ""))
+    ui.cfgStaTxt = tostring(txt or "")
+    ui.cfgStaColor = color
+    lvgl.label_set_text(ui.cfgSta, ui.cfgStaTxt)
     setColor(ui.cfgSta, color or C.accent)
     lvgl.obj_align(ui.cfgSta, ui.cfg, lvgl.ALIGN_IN_TOP_MID, 0, 192)
 end
@@ -1211,6 +1350,227 @@ function uiTick(dt)
             drawParticles(ui.cv)
         end
     end
+end
+
+------------------------------------------------------------
+-- 个性化: 配色方案 / 自定义图片 (网页上传 → 根目录持久化 → 启动加载)
+------------------------------------------------------------
+
+-- 当前配色(全部返回 6 位十六进制字符串, 不含 '#')
+function uiThemeGet()
+    local out = {}
+    for _, k in ipairs(THEME_KEYS) do
+        out[k] = string.format("%06x", C[k])
+    end
+    return out
+end
+
+-- 把 C 里的颜色重新刷到静态控件 + 重绘动态读数(无需重建 UI)
+local function applyThemeStyles()
+    local scr = ui.scr or lvgl.scr_act()
+    lvgl.obj_set_style_local_bg_color(scr, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.bg))
+
+    for _, o in ipairs(skin.dim) do
+        setColor(o, C.dim)
+    end
+    for _, o in ipairs(skin.panel) do
+        lvgl.obj_set_style_local_bg_color(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.panel))
+    end
+    for _, o in ipairs(skin.track) do
+        lvgl.obj_set_style_local_line_color(o, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
+    end
+    for _, o in ipairs(skin.barbg) do
+        lvgl.obj_set_style_local_bg_color(o, lvgl.BAR_PART_BG, lvgl.STATE_DEFAULT, lvgl.color_hex(C.track))
+    end
+    for _, r in ipairs(skin.cfg) do
+        if r.o == ui.cfgSta then
+            setColor(r.o, ui.cfgStaColor or C.accent)
+        else
+            setColor(r.o, C[r.role])
+        end
+    end
+
+    -- 粒子画布: 重新采样页面底色并铺满; 粒子颜色下一帧按新主题切换
+    if ui.buf and ui.cv then
+        g.fillPat = string.rep(probePattern(ui.buf, ui.cv), FX_W * FILL_ROWS)
+        clearCanvas()
+    end
+    resetCache()
+    g.lastBoost = nil
+
+    -- 动态读数立即用最近一份数据重绘(离线态则重放清空态)
+    if g.stale then
+        if ui.arc then
+            dashClear(g.clearMsg or "离线")
+        end
+    elseif g.lastInfo then
+        updateDash(g.lastInfo)
+        uiTick(0)
+    end
+    if ui.cfgSta then
+        setCfgSta(ui.cfgStaTxt or "", ui.cfgStaColor)
+    end
+    if ui.sta and type(STATUS) == "table" then
+        setSta(STATUS.STA or "", nil)
+    end
+end
+
+-- 网页应用配色: 校验 → 写 /ui_theme.json → 运行时立即生效
+function uiThemeApply(t)
+    if type(t) ~= "table" then
+        return false, "参数错误"
+    end
+    local update = {}
+    local n = 0
+    for _, k in ipairs(THEME_KEYS) do
+        if t[k] ~= nil then
+            local c = parseColor(t[k])
+            if not c then
+                return false, "颜色格式错误: " .. k .. "（需 6 位十六进制）"
+            end
+            update[k] = c
+            n = n + 1
+        end
+    end
+    if n == 0 then
+        return false, "没有可应用的配色项"
+    end
+    for k, c in pairs(update) do
+        C[k] = c
+    end
+
+    local saved = false
+    if io and io.writeFile and json and json.encode then
+        local ok, r = pcall(io.writeFile, UI_THEME_FILE, json.encode(uiThemeGet()))
+        saved = ok and r and true or false
+    end
+    if not saved then
+        log.warn("nbdash", "主题保存失败(仅本次运行生效)")
+    end
+    applyThemeStyles()
+    if saved then
+        return true, "已保存并应用"
+    end
+    return true, "已应用(保存失败, 重启后可能失效)"
+end
+
+-- 恢复默认配色: 删 /ui_theme.json + 复位 C + 立即重绘
+function uiThemeReset()
+    for k, v in pairs(THEME_DEFAULT) do
+        C[k] = v
+    end
+    if os and os.remove and fileExists(UI_THEME_FILE) then
+        pcall(os.remove, UI_THEME_FILE)
+    end
+    applyThemeStyles()
+    return true, "已恢复默认配色"
+end
+
+-- 自定义图片清单信息(网页显示"当前图片"用)
+function uiImageInfo()
+    local out = {}
+    for _, kind in ipairs({ "car", "bg" }) do
+        local p = manifest[kind]
+        local sz = 0
+        if p then
+            local ok, n = pcall(io.fileSize, p)
+            sz = (ok and tonumber(n)) or 0
+        elseif kind == "car" then
+            local ok, n = pcall(io.fileSize, CAR_IMG)
+            sz = (ok and tonumber(n)) or 0
+        end
+        out[kind] = {
+            custom = p ~= nil,
+            path = p or ((kind == "car") and CAR_IMG or ""),
+            size = sz,
+            ver = (p or "builtin") .. ":" .. tostring(manifest.seq or 0)
+        }
+    end
+    return out
+end
+
+-- 当前生效的图片文件路径(车模无自定义时回退内置 car.png; 背景无则 nil)
+function uiImagePath(kind)
+    if kind == "car" then
+        return manifest.car or CAR_IMG
+    elseif kind == "bg" then
+        return manifest.bg
+    end
+    return nil
+end
+
+-- 把图片路径应用到运行中的 LVGL 控件
+local function applyImage(kind, path)
+    if kind == "car" then
+        if ui.car then
+            lvgl.img_set_src(ui.car, path or CAR_IMG)
+        end
+    elseif kind == "bg" then
+        if ui.bgImg then
+            if path then
+                lvgl.img_set_src(ui.bgImg, path)
+                lvgl.obj_set_hidden(ui.bgImg, false)
+            else
+                lvgl.obj_set_hidden(ui.bgImg, true)
+            end
+        end
+    end
+end
+
+-- 保存上传的图片(PNG): 写入根目录新文件名(序号递增, 避开 LVGL 图片缓存) → 更新清单 → 立即生效
+function uiImageSave(kind, data)
+    if kind ~= "car" and kind ~= "bg" then
+        return false, "未知图片类型"
+    end
+    if type(data) ~= "string" or #data == 0 then
+        return false, "图片数据为空"
+    end
+    if #data > 320 * 1024 then
+        return false, "图片过大(超过 320KB)"
+    end
+    if data:sub(1, 8) ~= "\137PNG\r\n\26\n" then
+        return false, "仅支持 PNG 图片"
+    end
+    if #data < 32 then
+        return false, "图片数据不完整"
+    end
+    if not (io and io.writeFile) then
+        return false, "文件系统不可用"
+    end
+
+    manifest.seq = (tonumber(manifest.seq) or 0) + 1
+    local newPath = string.format("/ui_%s_%d.png", kind, manifest.seq)
+    local ok, r = pcall(io.writeFile, newPath, data)
+    if not ok or not r then
+        manifest.seq = manifest.seq - 1
+        return false, "写入失败(存储空间不足?)"
+    end
+    local old = manifest[kind]
+    manifest[kind] = newPath
+    if not saveManifest() then
+        log.warn("nbdash", "图片清单写入失败", UI_IMG_MANIFEST)
+    end
+    applyImage(kind, newPath)
+    -- 旧文件在新图生效后再删; LVGL 缓存按文件名区分, 不会读到旧内容
+    if old and old ~= newPath then
+        pcall(os.remove, old)
+    end
+    return true, newPath
+end
+
+-- 清除自定义图片, 恢复内置默认(车模 car.png / 背景隐藏)
+function uiImageReset(kind)
+    if kind ~= "car" and kind ~= "bg" then
+        return false, "未知图片类型"
+    end
+    local old = manifest[kind]
+    manifest[kind] = nil
+    saveManifest()
+    applyImage(kind, nil)
+    if old then
+        pcall(os.remove, old)
+    end
+    return true, (kind == "car") and "已恢复默认车辆图片" or "已移除背景图片"
 end
 
 ------------------------------------------------------------
