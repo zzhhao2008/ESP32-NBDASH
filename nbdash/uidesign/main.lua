@@ -6,7 +6,7 @@
 --   注: 无按键、无扫描列表 UI; 扫描/日志/清除配置都在网页上
 ------------------------------------------------------------
 PROJECT = "NBDASH"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 -- sys库是标配
 _G.sys = require("sys")
 _G.sysplus = require("sysplus")

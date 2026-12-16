@@ -215,6 +215,19 @@
   .resmeta b { color: var(--accent); font-weight: 600; }
   .mt12 { margin-top: 12px; }
   .gd-actions { margin-top: 14px; }
+
+  /* ===== 固件升级 ===== */
+  .field input[readonly] { color: var(--text-2); }
+  .otaprog { margin-top: 14px; }
+  .otaprog-bar { height: 10px; border-radius: 5px; background: var(--surface-2); overflow: hidden; }
+  .otaprog-bar i { display: block; height: 100%; width: 0%; border-radius: 5px;
+                   background: var(--accent); transition: width .12s linear; }
+  .otaprog-txt { font-size: 12px; color: var(--text-2); margin-top: 6px; text-align: right; }
+  .otastatus { font-size: 13px; color: var(--text-2); margin-top: 12px; min-height: 20px;
+               line-height: 1.65; word-break: break-all; }
+  .otastatus.ok { color: var(--green); }
+  .otastatus.err { color: var(--red); }
+
   @media (max-width: 360px) {
     .row2 { grid-template-columns: 1fr; }
     .crow .ck { display: none; }
@@ -238,6 +251,7 @@
     <button id="tabBtnDash" class="on" type="button">仪表</button>
     <button id="tabBtnScan" type="button">扫描</button>
     <button id="tabBtnTheme" type="button">个性化</button>
+    <button id="tabBtnOta" type="button">升级</button>
     <button id="tabBtnLog" type="button">日志</button>
   </nav>
 
@@ -425,6 +439,30 @@
         </div>
       </div>
       <button class="btn btn-danger btn-block mt12" id="bgReset" type="button">移除自定义背景</button>
+    </div>
+  </section>
+
+  <section id="tabOta" hidden>
+    <div class="card">
+      <div class="cardhead"><h2>固件升级</h2><span class="meta" id="otaVer">读取中…</span></div>
+      <p class="hint">选择 update.ota 固件文件，浏览器自动计算 MD5 并随文件一起上传；设备校验通过后会重命名为 /update.bin 并自动重启。上传期间请保持连接本热点，不要关闭本页面。</p>
+      <label class="filebtn">选择 update.ota 文件<input type="file" id="otaFile" accept=".ota,.bin,application/octet-stream" hidden></label>
+      <div class="fields">
+        <label class="field"><span>固件文件</span>
+          <input id="otaFileName" type="text" readonly placeholder="未选择"></label>
+        <label class="field"><span>MD5（32 位十六进制）</span>
+          <input id="otaMd5" class="num" type="text" maxlength="32" placeholder="选择文件后自动计算，也可手动修改"
+                 autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      </div>
+      <div class="btnrow">
+        <button class="btn btn-primary" id="btnOtaUpload" type="button" disabled>校验并上传升级</button>
+        <button class="btn btn-ghost" id="btnOtaAbort" type="button" disabled>取消</button>
+      </div>
+      <div class="otaprog" id="otaProgWrap" hidden>
+        <div class="otaprog-bar"><i id="otaProgBar"></i></div>
+        <div class="otaprog-txt num" id="otaProgTxt">0%</div>
+      </div>
+      <div id="otaStatus" class="otastatus"></div>
     </div>
   </section>
 
@@ -721,6 +759,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
     { btn: $("tabBtnDash"), panel: $("tabDash") },
     { btn: $("tabBtnScan"), panel: $("tabScan") },
     { btn: $("tabBtnTheme"), panel: $("tabTheme") },
+    { btn: $("tabBtnOta"), panel: $("tabOta") },
     { btn: $("tabBtnLog"), panel: $("tabLog") }
   ];
   tabs.forEach(function (t) {
@@ -732,6 +771,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
       });
       if (t.btn.id === "tabBtnLog") loadLogs();
       if (t.btn.id === "tabBtnTheme") refreshThemeTab();
+      if (t.btn.id === "tabBtnOta") refreshOtaTab();
     });
   });
 
@@ -1549,6 +1589,244 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
         });
     });
   }
+
+  /* ============================================================
+   * 固件升级: 浏览器分块上传 update.ota + MD5 校验
+   * ============================================================ */
+  function md5Hex(bytes) {
+    var S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+             5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+             4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+             6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+    var K = new Uint32Array(64);
+    for (var i = 0; i < 64; i++) {
+      K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+    }
+    var len = bytes.length;
+    var padded = (((len + 8) >>> 6) + 1) << 6;
+    var buf = new Uint8Array(padded);
+    buf.set(bytes);
+    buf[len] = 0x80;
+    var view = new DataView(buf.buffer);
+    var bitLen = len * 8;
+    view.setUint32(padded - 8, bitLen >>> 0, true);
+    view.setUint32(padded - 4, Math.floor(bitLen / 4294967296) >>> 0, true);
+    var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    var M = new Uint32Array(16);
+    for (var off = 0; off < padded; off += 64) {
+      for (var j = 0; j < 16; j++) M[j] = view.getUint32(off + j * 4, true);
+      var A = a0, B = b0, C = c0, D = d0;
+      for (var k = 0; k < 64; k++) {
+        var F, g;
+        if (k < 16) { F = (B & C) | (~B & D); g = k; }
+        else if (k < 32) { F = (D & B) | (~D & C); g = (5 * k + 1) % 16; }
+        else if (k < 48) { F = B ^ C ^ D; g = (3 * k + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * k) % 16; }
+        F = (F + A + K[k] + M[g]) >>> 0;
+        A = D; D = C; C = B;
+        B = (B + ((F << S[k]) | (F >>> (32 - S[k])))) >>> 0;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0;
+      c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    function whex(x) {
+      var out = "";
+      for (var n = 0; n < 4; n++) out += ("0" + ((x >>> (n * 8)) & 255).toString(16)).slice(-2);
+      return out;
+    }
+    return whex(a0) + whex(b0) + whex(c0) + whex(d0);
+  }
+
+  var otaBusy = false, otaAbortFlag = false, otaFileObj = null, otaMd5Seq = 0;
+
+  function otaSetStatus(msg, cls) {
+    var el = $("otaStatus");
+    el.textContent = msg || "";
+    el.className = "otastatus" + (cls ? " " + cls : "");
+  }
+
+  function otaSetProgress(done, total) {
+    var wrap = $("otaProgWrap");
+    if (!total || total <= 0) { wrap.hidden = true; return; }
+    wrap.hidden = false;
+    var pct = Math.max(0, Math.min(100, Math.floor(done * 100 / total)));
+    $("otaProgBar").style.width = pct + "%";
+    $("otaProgTxt").textContent = pct + "% · " + fmtSize(done) + " / " + fmtSize(total);
+  }
+
+  function otaSetBusy(busy) {
+    otaBusy = busy;
+    $("otaFile").disabled = busy;
+    $("otaMd5").disabled = busy;
+    $("btnOtaUpload").disabled = busy || !otaFileObj;
+    $("btnOtaAbort").disabled = !busy;
+  }
+
+  function otaPost(path, body, timeout) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, timeout || 15000);
+    return fetch(path, { method: "POST", body: body, cache: "no-store", signal: ctrl.signal })
+      .then(function (r) { return r.json(); })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  function otaErrMsg(j, fallback) {
+    var msg = (j && j.msg) || fallback;
+    if (j && j.data && j.data.actual) {
+      msg += "（期望 " + j.data.expect + "，实际 " + j.data.actual + "）";
+    }
+    return msg;
+  }
+
+  async function otaStartUpload(f, md5) {
+    var st = await otaPost("/ota/start?size=" + f.size + "&md5=" + md5, null, 10000);
+    if (!st || st.code !== 1) {
+      otaSetStatus("无法开始上传: " + ((st && st.msg) || "设备无响应"), "err");
+      return;
+    }
+    var chunk = (st.data && st.data.chunk) || 16384;
+    var off = 0, fails = 0;
+    while (off < f.size) {
+      if (otaAbortFlag) {
+        try { await otaPost("/ota/abort", null, 8000); } catch (e) { /* ignore */ }
+        otaSetStatus("已取消上传，临时文件已清理", "");
+        otaSetProgress(0, 0);
+        return;
+      }
+      var end = Math.min(off + chunk, f.size);
+      var buf = await f.slice(off, end).arrayBuffer();
+      var res = null;
+      try {
+        res = await otaPost("/ota/chunk?off=" + off, buf, 15000);
+      } catch (e) { res = null; }
+      if (res && res.code === 1) {
+        off = res.recv;
+        fails = 0;
+        otaSetProgress(off, f.size);
+        otaSetStatus("上传中 " + fmtSize(off) + " / " + fmtSize(f.size), "");
+        continue;
+      }
+      fails++;
+      if (fails > 6) {
+        otaSetStatus("上传中断: " + ((res && res.msg) || "网络异常"), "err");
+        return;
+      }
+      /* 响应可能丢失但设备已写入: 查询设备实际进度后从断点继续 */
+      var info = null;
+      try { info = await api("/ota", 6000); } catch (e) { info = null; }
+      var d = info && info.code === 1 ? info.data : null;
+      if (!d || !d.active) {
+        otaSetStatus("上传中断: " + ((res && res.msg) || "设备会话已失效"), "err");
+        return;
+      }
+      if (d.recv !== off) {
+        off = d.recv;
+        otaSetProgress(off, f.size);
+      } else {
+        await sleep(150 * fails);
+      }
+    }
+    otaSetProgress(f.size, f.size);
+    otaSetStatus("上传完成，设备正在校验 MD5 并写入…", "");
+    var fin = null;
+    try {
+      fin = await otaPost("/ota/finish", null, 60000);
+    } catch (e) { fin = null; }
+    if (fin && fin.code === 1) {
+      otaSetStatus("校验通过，已写入 /update.bin，设备即将自动重启…", "ok");
+      toast("升级包校验通过，设备正在重启", true);
+      otaFileObj = null;
+      $("otaFileName").value = "";
+      $("btnOtaUpload").disabled = true;
+      $("btnOtaAbort").disabled = true;
+    } else {
+      otaSetStatus("校验失败: " + otaErrMsg(fin, "设备无响应"), "err");
+    }
+  }
+
+  function otaUpload() {
+    var f = otaFileObj;
+    if (!f || otaBusy) return;
+    var md5 = $("otaMd5").value.trim().toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(md5)) {
+      otaSetStatus("MD5 需为 32 位十六进制", "err");
+      toast("MD5 格式不正确", false);
+      return;
+    }
+    if (f.size < 1024) {
+      otaSetStatus("固件文件过小", "err");
+      return;
+    }
+    otaAbortFlag = false;
+    otaSetBusy(true);
+    otaSetProgress(0, f.size);
+    otaSetStatus("正在建立上传会话…", "");
+    otaStartUpload(f, md5).catch(function (e) {
+      otaSetStatus("上传失败: " + ((e && e.message) || e), "err");
+    }).finally(function () {
+      if (otaBusy) otaSetBusy(false);
+    });
+  }
+
+  function refreshOtaTab() {
+    if (otaBusy) return;
+    api("/ota").then(function (j) {
+      if (!j || j.code !== 1) {
+        $("otaVer").textContent = "读取失败";
+        return;
+      }
+      var d = j.data || {};
+      $("otaVer").textContent = "当前版本 v" + (d.version || "?");
+      if (d.rebooting) {
+        otaSetStatus("升级包已写入，设备正在重启…", "ok");
+        return;
+      }
+      if (d.active) {
+        otaSetStatus("设备上有未完成的上传：" + fmtSize(d.recv) + " / " + fmtSize(d.total) +
+          "，重新选择文件上传会覆盖它。", "");
+        otaSetProgress(d.recv, d.total);
+      } else if (d.free !== null && d.free !== undefined) {
+        otaSetStatus("设备可用存储 " + fmtSize(d.free), "");
+      }
+    }).catch(function () { $("otaVer").textContent = "未连接"; });
+  }
+
+  $("otaFile").addEventListener("change", function () {
+    if (otaBusy) return;
+    var f = this.files && this.files[0];
+    otaFileObj = f || null;
+    var seq = ++otaMd5Seq;
+    if (!f) {
+      $("otaFileName").value = "";
+      $("btnOtaUpload").disabled = true;
+      otaSetStatus("", "");
+      return;
+    }
+    $("otaFileName").value = f.name + " · " + fmtSize(f.size);
+    $("otaMd5").value = "";
+    $("btnOtaUpload").disabled = true;
+    otaSetProgress(0, 0);
+    otaSetStatus("正在计算 MD5…", "");
+    f.arrayBuffer().then(function (ab) {
+      if (seq !== otaMd5Seq) return;
+      $("otaMd5").value = md5Hex(new Uint8Array(ab));
+      $("btnOtaUpload").disabled = otaBusy;
+      otaSetStatus("MD5 已计算，点击「校验并上传升级」开始", "");
+    }).catch(function () {
+      if (seq !== otaMd5Seq) return;
+      otaSetStatus("读取文件失败，请重新选择", "err");
+    });
+  });
+  $("otaMd5").addEventListener("input", function () {
+    this.value = this.value.replace(/[^0-9a-fA-F]/g, "").slice(0, 32);
+  });
+  $("btnOtaUpload").addEventListener("click", otaUpload);
+  $("btnOtaAbort").addEventListener("click", function () {
+    if (!otaBusy) return;
+    otaAbortFlag = true;
+    $("btnOtaAbort").disabled = true;
+    otaSetStatus("正在取消…", "");
+  });
 
   /* ---------- 初始化个性化页 ---------- */
   buildThemeUI();
