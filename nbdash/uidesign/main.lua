@@ -135,9 +135,12 @@ end
 -- 连接超时看门狗(让出射频窗口的 Lua 层缓解)
 --   场景: 车辆 key 已保存(日常模式 / 同车重选)但车辆不在范围内。
 --   此时 nbdash 会以 60% 占空比持续 BLE 扫描且永不超时, 同芯片 Wi-Fi AP
---   的射频窗口被挤占, 手机长时间连不上 AP。
---   策略: 15s 内未建立 BLE 连接(或断链后 15s 重连不上) → 主动 nbdash.stop()
---         停止 BLE 重试释放射频, 并在屏幕状态栏 / 配置页 / 网页 /info 显式报错。
+--   的射频窗口被挤占, 手机长时间连不上 AP / 拿不到 DHCP。
+--   策略: 1) 手机接入 AP 时若蓝牙还在扫描重试, 立即暂停 BLE 让出射频;
+--            手机离开 AP 后再恢复连接。
+--         2) 兜底: 20s 内未建立 BLE 连接(或断链后 20s 重连不上) →
+--            主动 nbdash.stop() 停止 BLE 重试释放射频, 并在屏幕状态栏 /
+--            配置页 / 网页 /info 显式报错。
 --   仅对"已保存有效配对 key"生效; 首次配对(无 key)不受影响。
 ------------------------------------------------------------
 local CONN_WATCH_MS = 20000
@@ -148,6 +151,9 @@ local connWatchGen = 0        -- 看门狗代号(自增作废旧定时任务)
 local connWanted = false      -- 当前流程是否期望连接车辆(显式停止后置 false)
 local connTimedOut = false    -- 是否已因超时停止(防止重复触发/迟到事件改写 UI)
 local failCount = 0           -- 连续会话失败计数(多次失败退回配置页)
+local apClientUp = false      -- 手机是否已接入 AP(用于优先让出射频给 DHCP/HTTP)
+local blePausedByAp = false   -- 蓝牙重试是否因手机接入而临时暂停(手机离开后恢复)
+local webPairing = false      -- 网页发起的连接/配对流程(不被 AP 接入事件打断)
 
 local function errColor()
     local fn = rawget(_G, "uiThemeGet")
@@ -177,7 +183,7 @@ local function stopConnBle(reason)
     pcall(nbdash.stop)
 end
 
--- 启动 15s 看门狗(仅已保存有效 key 时生效; 重复调用会顶掉上一轮)
+-- 启动 20s 看门狗(仅已保存有效 key 时生效; 重复调用会顶掉上一轮)
 local function connWatchArm()
     if not hasCred() then
         return
@@ -192,17 +198,48 @@ local function connWatchArm()
         if nbdash.connected() or nbdash.state() == nbdash.STATE_READY then
             return
         end
-        -- 15s 仍未连上: 停止 BLE(释放射频窗口) + 显式报错
+        -- 20s 仍未连上: 停止 BLE(释放射频窗口) + 显式报错
         connTimedOut = true
         connWanted = false
+        webPairing = false
         connWatchGen = connWatchGen + 1
         pcall(nbdash.stop)
-        log.warn("nbdash", "15s 内未连接上车辆, 已停止 BLE 重试(让出射频窗口)")
-        record("连接超时15s, 已停止BLE重试")
+        log.warn("nbdash", "20s 内未连接上车辆, 已停止 BLE 重试(让出射频窗口)")
+        record("连接超时20s, 已停止BLE重试")
         local col = errColor()
         setStatus(CONN_TIMEOUT_MSG, col)
         dashClear(CONN_TIMEOUT_RING, col)
     end)
+end
+
+-- 手机离开 AP 后恢复被暂停的蓝牙连接(延迟调用, 期间若手机重连则放弃)
+local function resumeBleAfterAp()
+    if apClientUp or not blePausedByAp then
+        return
+    end
+    blePausedByAp = false
+    if not hasCred() then
+        return
+    end
+    local name = fskv.get(NB_NAME_KEY)
+    local key = fskv.get(NB_KEY_KEY)
+    if type(name) ~= "string" or #name == 0 or not keyValid(key) then
+        return
+    end
+    local mac = normMac(fskv.get(NB_MAC_KEY))
+    record("手机已离开AP, 恢复蓝牙连接")
+    setStatus("连接 " .. name)
+    nbdash.cred(name, key)
+    local okc = nbdash.connect(name, mac)
+    nbdash.cred(name, key)
+    if okc ~= false then
+        connTimedOut = false
+        connWanted = true
+        connWatchArm()
+    else
+        connWanted = false
+        setStatus("连接启动失败", errColor())
+    end
 end
 
 ------------------------------------------------------------
@@ -312,6 +349,9 @@ function applyDevice(mac, name)
     -- 新一轮连接: 作废旧看门狗, 清除上次超时状态
     connWatchCancel()
     connTimedOut = false
+    -- 网页正在主动配置/配对: 之后手机若再次接入 AP 也不要暂停蓝牙
+    webPairing = true
+    blePausedByAp = false
 
     if scanBusy then -- 选定车辆时若还在扫描, 先停掉(connect 本身也会停)
         pcall(nbdash.stop_scan)
@@ -346,13 +386,14 @@ function applyDevice(mac, name)
         nbdash.cred(name, savedKey)
     end
     if not ok then
+        webPairing = false
         record("连接启动失败 rc=" .. tostring(rc))
         setStatus("连接启动失败, 请重试", errColor())
         connWanted = false
         connWatchCancel()
         return false, "连接启动失败"
     end
-    -- 车辆 key 已保存但可能不在范围内: 15s 未建链则停 BLE 让出射频
+    -- 车辆 key 已保存但可能不在范围内: 20s 未建链则停 BLE 让出射频
     failCount = 0
     connWanted = true
     connWatchArm()
@@ -369,6 +410,8 @@ function clearDevice()
     STATUS.BAT_NAME, STATUS.BAT_MAC = "", ""
     stopConnBle()
     connTimedOut = false
+    webPairing = false
+    blePausedByAp = false
     record("清除已配对车辆")
     dashClear("未配置")
     configShow(true)
@@ -380,6 +423,45 @@ end
 -- nbdash 事件注册 + 启动决策
 ------------------------------------------------------------
 sys.taskInit(function()
+    --------------------------------------------------------
+    -- 手机接入/离开 AP(固件 sys_pub 事件):
+    --   接入瞬间若蓝牙还在扫描/重试(车辆不在范围), 立即停 BLE,
+    --   把 2.4G 射频窗口让给 DHCP 和 HTTP, 避免手机拿不到 IP 后超时断开;
+    --   手机离开 AP 后延迟恢复蓝牙重试。
+    --------------------------------------------------------
+    sys.subscribe("WLAN_AP_CONNECTED", function()
+        apClientUp = true
+        if webPairing then
+            return -- 网页主动配对中, 不能停蓝牙
+        end
+        if connWanted and not nbdash.connected() then
+            blePausedByAp = true
+            connWanted = false
+            connWatchCancel()
+            connTimedOut = false
+            pcall(nbdash.stop)
+            record("手机已接入AP, 暂停蓝牙让出射频")
+            setStatus("手机已接入, 蓝牙已暂停")
+        end
+    end)
+
+    sys.subscribe("WLAN_AP_STA_IP_READY", function(_, ip)
+        record("手机已获取IP " .. tostring(ip))
+    end)
+
+    sys.subscribe("WLAN_AP_DISCONNECTED", function()
+        apClientUp = false
+        if blePausedByAp then
+            sys.taskInit(function()
+                sys.wait(1500) -- 给手机重连/DHCP 收尾留时间
+                if apClientUp then
+                    return
+                end
+                resumeBleAfterAp()
+            end)
+        end
+    end)
+
     -- 扫描结果(含名称/RSSI/MAC)
     nbdash.on("scan", function(name, rssi, mac)
         if not scanBusy then
@@ -433,7 +515,7 @@ sys.taskInit(function()
             STATUS.BAT_MAC = toHex(peer)
         end
         setStatus("配对成功, 重新认证…")
-        -- 配对成功即已有 key: 重新认证阶段也按 15s 看门狗保护
+        -- 配对成功即已有 key: 重新认证阶段也按 20s 看门狗保护
         connTimedOut = false
         connWanted = true
         connWatchArm()
@@ -441,6 +523,7 @@ sys.taskInit(function()
 
     nbdash.on("pair_fail", function(reason)
         record("配对失败 " .. tostring(reason))
+        webPairing = false
         stopConnBle()
         connTimedOut = false
         setStatus("配对失败, 请按 P 键后重试")
@@ -451,6 +534,7 @@ sys.taskInit(function()
 
     nbdash.on("ready", function()
         failCount = 0
+        webPairing = false
         connWatchCancel()
         connTimedOut = false
         record("认证通过")
@@ -471,7 +555,7 @@ sys.taskInit(function()
         if not dashVisible() then
             configShow(true) -- 还没进过仪表盘: 回引导页显示进度
         end
-        -- 断链后车辆离开范围: 15s 内若重连不上, 同样停止 BLE 重试释放射频
+        -- 断链后车辆离开范围: 20s 内若重连不上, 同样停止 BLE 重试释放射频
         if hasCred() then
             connWatchArm()
         end
@@ -487,6 +571,7 @@ sys.taskInit(function()
             failCount = 0
             stopConnBle()
             connTimedOut = false
+            webPairing = false
             setStatus("多次失败, 请重新配置", errColor())
             configShow(true)
         else
@@ -537,7 +622,7 @@ sys.taskInit(function()
         local okc = nbdash.connect(name, macRaw)
         nbdash.cred(name, key) -- 兜底: 确保凭证(含 key)最终生效
         if okc ~= false then
-            -- 日常模式已存 key: 车辆不在范围内时 15s 后停止 BLE 重试让出射频
+            -- 日常模式已存 key: 车辆不在范围内时 20s 后停止 BLE 重试让出射频
             connTimedOut = false
             connWanted = true
             connWatchArm()

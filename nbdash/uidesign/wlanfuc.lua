@@ -707,7 +707,7 @@ sys.taskInit(function()
     log.info("wlan", "MAC", mac, "AP", AP_SSID)
 
     wlan.setMode(wlan.AP)
-    local ok = wlan.createAP(AP_SSID, AP_PASS)
+    local ok = wlan.createAP(AP_SSID, AP_PASS,"192.168.4.1", "255.255.255.0", 8)
     log.info("wlan", "createAP", ok, AP_SSID)
 
     sys.wait(500)

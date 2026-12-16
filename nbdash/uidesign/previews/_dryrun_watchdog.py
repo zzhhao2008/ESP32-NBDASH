@@ -58,7 +58,9 @@ mcu = { ticks = function() return SYS_TIME + 1000 end }
 wdt = nil
 _G.SYS_RUN_CALLED = false
 
+SUBS = {}
 sys = {
+    subscribe = function(ev, fn) SUBS[ev] = fn end,
     taskInit = function(fn)
         TASKS[#TASKS + 1] = { co = coroutine.create(fn), wake = SYS_TIME }
     end,
@@ -182,19 +184,19 @@ def main():
     rt = boot(VALID_FSKV)
     assert rt.eval("NB.connectCount") == 1
     assert rt.eval("UI.sta") == "连接 CAR1"
-    rt.execute("run_until(14999)")
-    assert rt.eval("NB.stopCount") == 0, "15s 前不应停 BLE"
-    rt.execute("run_until(15000)")
-    assert rt.eval("NB.stopCount") == 1, "15s 未连上应 stop BLE"
+    rt.execute("run_until(19999)")
+    assert rt.eval("NB.stopCount") == 0, "20s 前不应停 BLE"
+    rt.execute("run_until(20000)")
+    assert rt.eval("NB.stopCount") == 1, "20s 未连上应 stop BLE"
     assert rt.eval("UI.sta") == "未找到车辆, 已停止蓝牙重试", rt.eval("UI.sta")
     assert rt.eval("UI.staColor") == 0xe0555a, "报错应为红色"
     assert rt.eval("UI.clearMsg") == "未找到车辆" and rt.eval("UI.clearColor") == 0xe0555a, "仪表清屏应为报错态"
     # 记录写入了事件历史
-    assert rt.eval('(function() for _,h in ipairs(hist) do if h:find("连接超时15s") then return true end end return false end)()') is True
+    assert rt.eval('(function() for _,h in ipairs(hist) do if h:find("连接超时20s") then return true end end return false end)()') is True
     # 停止后不会继续重试
     rt.execute("run_until(40000)")
     assert rt.eval("NB.stopCount") == 1 and rt.eval("NB.connectCount") == 1, "超时停止后不应继续重试"
-    print("[W1] 日常模式 key 已保存 + 找不到车: 15s 整停止 BLE 并红字报错, 之后不再重试 OK")
+    print("[W1] 日常模式 key 已保存 + 找不到车: 20s 整停止 BLE 并红字报错, 之后不再重试 OK")
 
     # 迟到的 disconnected 事件不能覆盖报错 UI
     rt.execute("emit('disconnected', 8)")
@@ -207,12 +209,12 @@ def main():
     assert rt.eval("NB.connectCount") == 2, "重新保存应重新发起连接"
     assert rt.eval("UI.sta") == "连接 CAR1"
     t0 = rt.eval("SYS_TIME")
-    rt.execute(f"run_until({t0 + 14999})")
-    assert rt.eval("NB.stopCount") == 1, "新一轮 15s 未到不应停止"
-    rt.execute(f"run_until({t0 + 15000})")
-    assert rt.eval("NB.stopCount") == 2, "新一轮 15s 到应再次停止"
+    rt.execute(f"run_until({t0 + 19999})")
+    assert rt.eval("NB.stopCount") == 1, "新一轮 20s 未到不应停止"
+    rt.execute(f"run_until({t0 + 20000})")
+    assert rt.eval("NB.stopCount") == 2, "新一轮 20s 到应再次停止"
     assert rt.eval("UI.sta") == "未找到车辆, 已停止蓝牙重试"
-    print("[W3] 网页重选车辆 → 重新计时 15s → 仍未找到则再次停止并报错 OK")
+    print("[W3] 网页重选车辆 → 重新计时 20s → 仍未找到则再次停止并报错 OK")
 
     # clearDevice 后不再触发看门狗
     rt.execute("clearDevice()")
@@ -233,10 +235,10 @@ def main():
     rt.execute("emit('disconnected', 0x08)")
     assert rt.eval("UI.sta") == "断开, 自动重连", "正常断链应提示自动重连"
     td = rt.eval("SYS_TIME")
-    rt.execute(f"run_until({td + 14999})")
-    assert rt.eval("NB.stopCount") == 0, "断链 15s 内不应停止 BLE"
-    rt.execute(f"run_until({td + 15000})")
-    assert rt.eval("NB.stopCount") == 1, "断链 15s 重连不上应停止 BLE"
+    rt.execute(f"run_until({td + 19999})")
+    assert rt.eval("NB.stopCount") == 0, "断链 20s 内不应停止 BLE"
+    rt.execute(f"run_until({td + 20000})")
+    assert rt.eval("NB.stopCount") == 1, "断链 20s 重连不上应停止 BLE"
     assert rt.eval("UI.sta") == "未找到车辆, 已停止蓝牙重试"
     print("[W5] 在线后断链(车辆远离): 15s 重连不上停止 BLE 并报错 OK")
 
@@ -251,7 +253,7 @@ def main():
     rt.execute("run_until(5000)")
     rt.execute("emit('connected', 247); emit('ready')")
     rt.execute("run_until(40000)")
-    assert rt.eval("NB.stopCount") == 0, "15s 内重连成功不应停止 BLE"
+    assert rt.eval("NB.stopCount") == 0, "20s 内重连成功不应停止 BLE"
     assert rt.eval("UI.sta") == "在线"
     print("[W6] 正常连接/15s 内重连成功: 看门狗被撤销, 不误停 BLE OK")
 
@@ -285,7 +287,7 @@ def main():
     rt.execute("emit('connected', 247); emit('ready')")
     assert rt.eval("UI.sta") == "在线"
     rt.execute(f"run_until({tp + 30000})")
-    assert rt.eval("NB.stopCount") == 0, "配对后 15s 内重连认证成功, 不应误停"
+    assert rt.eval("NB.stopCount") == 0, "配对后 20s 内重连认证成功, 不应误停"
     print("[W8] 首次配对完成后才有 key, 重新认证成功不误停 OK")
 
     # ---------- 场景 F: 5 次会话失败熔断优先, 不被 15s 看门狗误写为未找到 ----------
@@ -309,6 +311,47 @@ def main():
     assert rt.eval("NB.stopCount") == s5, "熔断后看门狗应被取消"
     assert rt.eval("UI.sta") == "多次失败, 请重新配置", "熔断报错不被超时覆盖"
     print("[W9] 5 次会话失败熔断后取消看门狗, 报错不被覆盖 OK")
+
+    # ---------- 场景 G: 手机接入 AP 时暂停蓝牙扫描/重试, 离开后恢复 ----------
+    rt = boot(VALID_FSKV)
+    rt.execute("run_until(2000)")
+    assert rt.eval("NB.connectCount") == 1
+    rt.execute('SUBS["WLAN_AP_CONNECTED"]("WLAN_AP_CONNECTED")')
+    assert rt.eval("NB.stopCount") == 1, "手机接入AP应立即停止扫描中的BLE"
+    assert rt.eval("UI.sta") == "手机已接入, 蓝牙已暂停"
+    rt.execute('SUBS["WLAN_AP_STA_IP_READY"]("WLAN_AP_STA_IP_READY", "192.168.4.2")')
+    rt.execute("run_until(30000)")  # 手机在线期间不得恢复 BLE / 不得触发看门狗
+    assert rt.eval("NB.connectCount") == 1 and rt.eval("NB.stopCount") == 1
+    assert rt.eval("UI.sta") == "手机已接入, 蓝牙已暂停"
+    rt.execute('SUBS["WLAN_AP_DISCONNECTED"]("WLAN_AP_DISCONNECTED")')
+    tl = rt.eval("SYS_TIME")
+    rt.execute(f"run_until({tl + 1499})")
+    assert rt.eval("NB.connectCount") == 1, "手机刚断开应稍等再恢复"
+    rt.execute(f"run_until({tl + 1500})")
+    assert rt.eval("NB.connectCount") == 2, "手机断开后应恢复蓝牙连接"
+    assert rt.eval("UI.sta") == "连接 CAR1"
+    print("[W10] 手机接入AP暂停BLE让出射频, 离开后延迟恢复连接 OK")
+
+    # ---------- 场景 H: 手机中途重连, 不误恢复 ----------
+    rt = boot(VALID_FSKV)
+    rt.execute("run_until(1000)")
+    rt.execute('SUBS["WLAN_AP_CONNECTED"]("WLAN_AP_CONNECTED")')
+    assert rt.eval("NB.stopCount") == 1
+    rt.execute('SUBS["WLAN_AP_DISCONNECTED"]("WLAN_AP_DISCONNECTED")')
+    rt.execute("run_until(1500)")
+    rt.execute('SUBS["WLAN_AP_CONNECTED"]("WLAN_AP_CONNECTED")')
+    rt.execute("run_until(6000)")
+    assert rt.eval("NB.connectCount") == 1, "手机重连后应继续保持暂停"
+    assert rt.eval("UI.sta") == "手机已接入, 蓝牙已暂停"
+    print("[W11] 手机短暂断开又重连时不误恢复蓝牙 OK")
+
+    # ---------- 场景 I: BLE 已连上车(在线), 手机接入不打断 ----------
+    rt = boot(VALID_FSKV)
+    rt.execute("run_until(500)")
+    rt.execute("emit('connected', 247); emit('ready')")
+    rt.execute('SUBS["WLAN_AP_CONNECTED"]("WLAN_AP_CONNECTED")')
+    assert rt.eval("NB.stopCount") == 0 and rt.eval("UI.sta") == "在线"
+    print("[W12] 蓝牙已在线时手机接入不打断连接 OK")
 
     print("=== 看门狗干跑全部通过 ===")
 
