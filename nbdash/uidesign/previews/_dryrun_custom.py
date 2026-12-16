@@ -74,7 +74,7 @@ end
 -- 记录表（Python 侧读取断言）
 TRACE = {
     textColor = {}, bgColor = {}, lineColor = {}, hidden = {}, text = {}, src = {},
-    pos = {}, opa = {}, ids = { n = 0 }
+    pos = {}, opa = {}, bgOpa = {}, ids = { n = 0 }
 }
 
 local function obj(kind)
@@ -152,7 +152,7 @@ LV.obj_set_style_local_line_color = function(o, part, st, c)
 end
 LV.obj_set_hidden = function(o, h) TRACE.hidden[o] = h and true or false; return o end
 LV.obj_set_style_local_opa_scale = function(o, part, st, v) TRACE.opa[o] = v; return o end
-LV.obj_set_style_local_bg_opa = function(o, part, st, v) return o end
+LV.obj_set_style_local_bg_opa = function(o, part, st, v) TRACE.bgOpa[o] = v; return o end
 LV.canvas_set_buffer = function(cv, buf, w, h, cf) cv.buf = buf; return cv end
 LV.canvas_draw_line = function() end
 LV.img_set_src = function(o, src) TRACE.src[o] = src; return o end
@@ -267,6 +267,54 @@ local function jcall(method, uri, body)
 end
 local function approx(a, b) return math.abs(a - b) < 0.01 end
 
+-- /img 分块协议: 逐块取回并拼装(dev 端按 1KB 分块, 避免 httpsrv 单次响应体过大)
+local function b64dec(s)
+    local alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local lut = {}
+    for i = 1, #alpha do lut[alpha:sub(i, i)] = i - 1 end
+    local out = {}
+    local i = 1
+    while i <= #s do
+        local ca = s:sub(i, i)
+        local cb = s:sub(i + 1, i + 1)
+        local cc = s:sub(i + 2, i + 2)
+        local cd = s:sub(i + 3, i + 3)
+        local a = lut[ca] or 0
+        local b = lut[cb] or 0
+        local c = lut[cc] or 0
+        local d = lut[cd] or 0
+        local n1 = a * 4 + math.floor(b / 16)
+        if n1 > 255 then n1 = n1 - 256 end
+        out[#out + 1] = string.char(n1)
+        if cc ~= "=" then
+            out[#out + 1] = string.char((b % 16) * 16 + math.floor(c / 4))
+        end
+        if cd ~= "=" then
+            out[#out + 1] = string.char((c % 4) * 64 + d)
+        end
+        i = i + 4
+    end
+    return table.concat(out)
+end
+
+local function fetchImg(kind)
+    local off, total, buf, guard = 0, nil, {}, 0
+    while true do
+        guard = guard + 1
+        assert(guard < 1000, "img chunk loop too long")
+        local j = jcall("GET", "/img?type=" .. kind .. "&off=" .. off)
+        assert(j.code == 1, "img chunk code: " .. tostring(j.msg))
+        if total == nil then total = j.total end
+        assert(j.total == total and j.off == off and j.next and j.next > off, "img chunk meta")
+        buf[#buf + 1] = b64dec(j.data)
+        off = j.next
+        if j.done and off >= total then break end
+    end
+    local data = table.concat(buf)
+    assert(#data == total, "img 拼装长度")
+    return data
+end
+
 -- 1) 初始 GET /theme：默认配色 + 无自定义图片
 local j = jcall("GET", "/theme")
 assert(j.code == 1, "GET /theme code: " .. tostring(j.msg))
@@ -275,6 +323,9 @@ assert(j.images.car.custom == false and j.images.car.path == "/luadb/car.png", "
 assert(j.images.bg.custom == false and j.images.bg.path == "", "默认背景 info")
 assert(TRACE.src[ui.car] == "/luadb/car.png", "启动车模用内置 car.png")
 assert(TRACE.hidden[ui.bgImg] == true, "无背景图时应隐藏背景层")
+assert(TRACE.bgOpa[ui.tr] == 255 and TRACE.bgOpa[ui.tv] == 255 and TRACE.bgOpa[ui.tb] == 255,
+       "无背景图时磁贴应为不透明")
+assert(TRACE.hidden[ui.cv] == false, "无背景图时粒子层可见")
 print("[1] GET /theme 默认配色 + 默认图片 OK")
 
 -- 2) POST /theme：写入文件 + 实时刷控件
@@ -338,17 +389,17 @@ assert(__VFS["/ui_car_1.png"] == png, "车模文件写入 /ui_car_1.png")
 assert(TRACE.src[ui.car] == "/ui_car_1.png", "车模立即换源")
 local man = json.decode(__VFS["/ui_images.json"])
 assert(man.car == "/ui_car_1.png" and man.seq == 1, "manifest 车模记录")
-local code, headers, data = call("GET", "/img?type=car")
-assert(code == 200 and headers["Content-Type"] == "image/png" and data == png, "/img 返回车模 PNG")
+assert(fetchImg("car") == png, "/img 分块返回车模 PNG")
 
--- 二次上传 → 序号递增为 /ui_car_2.png，旧文件删除(避开 LVGL 缓存)
-local png2 = "\137PNG\r\n\26\n" .. string.rep("B", 128)
+-- 二次上传 → 序号递增为 /ui_car_2.png，旧文件删除(避开 LVGL 缓存); 用 >1KB 的二进制图验证多分块拼装
+local png2 = "\137PNG\r\n\26\n" .. string.rep("\0\1\254\255\128\127ABC", 200)
 j = jcall("POST", "/upload?type=car", png2)
 assert(j.code == 1, "二次上传车模")
 assert(__VFS["/ui_car_2.png"] == png2 and __VFS["/ui_car_1.png"] == nil, "序号递增且旧文件删除")
 assert(TRACE.src[ui.car] == "/ui_car_2.png", "二次上传车模换源")
 man = json.decode(__VFS["/ui_images.json"])
 assert(man.car == "/ui_car_2.png" and man.seq == 2, "manifest 序号 2")
+assert(fetchImg("car") == png2, "多分块 /img 拼装与原始大图一致")
 print("[6] 车模上传/递增/缓存规避/预览取回 OK")
 
 -- 7) 上传背景图 → /ui_bg_1.png，背景层显示；重置后隐藏
@@ -357,25 +408,29 @@ j = jcall("POST", "/upload?type=bg", bgpng)
 assert(j.code == 1 and j.images.bg.custom == true and j.images.bg.size == #bgpng, "上传背景响应")
 assert(__VFS["/ui_bg_3.png"] == bgpng, "背景序号与车模共用递增(seq=3)")
 assert(TRACE.src[ui.bgImg] == "/ui_bg_3.png" and TRACE.hidden[ui.bgImg] == false, "背景立即显示")
-code, headers, data = call("GET", "/img?type=bg")
-assert(code == 200 and data == bgpng, "取回背景 PNG")
+-- 背景生效: 磁贴透明露出背景图 + 粒子层隐藏(不透明画布不遮背景)
+assert(TRACE.bgOpa[ui.tr] == 0 and TRACE.bgOpa[ui.tv] == 0 and TRACE.bgOpa[ui.tb] == 0,
+       "背景生效时磁贴应透明")
+assert(TRACE.hidden[ui.cv] == true, "背景生效时粒子画布应隐藏")
+assert(fetchImg("bg") == bgpng, "分块取回背景 PNG")
 j = jcall("POST", "/upload?type=bg&reset=1", "")
 assert(j.code == 1 and j.images.bg.custom == false, "重置背景响应")
 assert(__VFS["/ui_bg_3.png"] == nil and TRACE.hidden[ui.bgImg] == true, "背景文件删除且隐藏")
+assert(TRACE.bgOpa[ui.tr] == 255 and TRACE.hidden[ui.cv] == false,
+       "移除背景后磁贴恢复不透明且粒子层恢复")
 man = json.decode(__VFS["/ui_images.json"])
 assert(man.bg == nil and man.car == "/ui_car_2.png", "manifest 清掉 bg 保留 car")
-print("[7] 背景上传/显示/重置 OK")
+print("[7] 背景上传/显示/遮罩修复/重置 OK")
 
 -- 8) 恢复默认车模 → 回退内置 car.png
 j = jcall("POST", "/upload?type=car&reset=1", "")
 assert(j.code == 1 and j.images.car.custom == false and j.images.car.path == "/luadb/car.png", "重置车模响应")
 assert(__VFS["/ui_car_2.png"] == nil and TRACE.src[ui.car] == "/luadb/car.png", "车模回退内置")
-code, headers, data = call("GET", "/img?type=car")
-assert(code == 200 and data == __VFS["/luadb/car.png"], "/img 回退内置图")
--- 无背景时 /img?type=bg → 404
-code = call("GET", "/img?type=bg")
-assert(code == 404, "无自定义背景时 /img?type=bg 应 404")
-print("[8] 恢复默认图片 + /img 回退/404 OK")
+assert(fetchImg("car") == __VFS["/luadb/car.png"], "/img 分块回退内置图")
+-- 无背景时 /img?type=bg → JSON code=0
+j = jcall("GET", "/img?type=bg&off=0")
+assert(j.code == 0, "无自定义背景时 /img?type=bg 应返回 code=0")
+print("[8] 恢复默认图片 + /img 分块回退/无图 OK")
 
 -- 9) 再保存一套主题+图片，留给第二阶段“重启”验证
 j = jcall("POST", "/theme", '{"bg":"0a0b0c","panel":"111213","accent":"123456","text":"f0f0f0","dim":"909090","orange":"ffaa00"}')
@@ -397,6 +452,9 @@ assert(TRACE.bgColor[ui.tr][lvgl.OBJ_PART_MAIN] == 0x111213, "启动建 UI 直�
 assert(TRACE.src[ui.car] == "/ui_car_4.png", "启动加载自定义车模, 实际=" .. tostring(TRACE.src[ui.car]))
 assert(TRACE.src[ui.bgImg] == "/ui_bg_5.png", "启动加载自定义背景")
 assert(TRACE.hidden[ui.bgImg] == false, "启动背景图可见")
+assert(TRACE.bgOpa[ui.tr] == 0 and TRACE.bgOpa[ui.tv] == 0 and TRACE.bgOpa[ui.tb] == 0,
+       "启动有背景时磁贴应透明")
+assert(TRACE.hidden[ui.cv] == true, "启动有背景时粒子画布应隐藏")
 local j = json.decode(select(3, SRV_CB(0, "GET", "/theme", {}, nil)))
 assert(j.images.car.custom and j.images.car.path == "/ui_car_4.png", "重启后 /theme images.car")
 assert(j.images.bg.custom and j.images.bg.path == "/ui_bg_5.png", "重启后 /theme images.bg")

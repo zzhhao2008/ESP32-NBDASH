@@ -826,8 +826,9 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
   }
 
   var scanFlow = false;
+  var imgLoading = 0;
   function poll() {
-    if (scanFlow || document.hidden) return;
+    if (scanFlow || document.hidden || imgLoading > 0) return; // 预览图片下载中: 让出连接给分块请求
     return api("/info").then(function (j) {
       if (j && j.code === 1) renderInfo(j.data);
       else setConn({ connected: false });
@@ -1211,27 +1212,121 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
     });
   }
 
+  /* 图片预览: 设备端 /img 按 768B 分块返回 base64(单次响应体不能太大, 否则 httpsrv 发不出去),
+     这里逐块顺序拉取并拼成 Blob 再显示; 单块失败自动重试 */
+  var imgLoadGen = { car: 0, bg: 0 };
+  var imgQueue = Promise.resolve();
+
+  function b64ToBytes(b64) {
+    var bin = atob(b64), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function fetchImgChunk(kind, off, ver, tries) {
+    tries = tries || 0;
+    return fetch("/img?type=" + kind + "&off=" + off + "&v=" + encodeURIComponent(ver),
+                 { cache: "no-store" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        if (!j || j.code !== 1 || typeof j.data !== "string") {
+          throw new Error((j && j.msg) || "读取失败");
+        }
+        return j;
+      })
+      .catch(function (err) {
+        if (tries < 3) {
+          return new Promise(function (res) { setTimeout(res, 200 * (tries + 1)); })
+            .then(function () { return fetchImgChunk(kind, off, ver, tries + 1); });
+        }
+        throw err;
+      });
+  }
+
+  function loadImgBytes(kind, ver, onProgress) {
+    var parts = [], off = 0, total = null;
+    function next() {
+      return fetchImgChunk(kind, off, ver, 0).then(function (j) {
+        var bytes = j.data ? b64ToBytes(j.data) : new Uint8Array(0);
+        if (typeof j.total === "number") total = j.total;
+        if (bytes.length) parts.push(bytes);
+        off = (typeof j.next === "number") ? j.next : off + bytes.length;
+        if (onProgress && total) {
+          try { onProgress(off, total); } catch (e) { /* ignore */ }
+        }
+        if (total === null || off >= total) {
+          var out = new Uint8Array(off), at = 0;
+          for (var i = 0; i < parts.length; i++) { out.set(parts[i], at); at += parts[i].length; }
+          return out;
+        }
+        return next();
+      });
+    }
+    return next();
+  }
+
+  function startImgLoad(kind, info) {
+    var img = $(kind + "CurImg"), none = $(kind + "CurNone");
+    var gen = ++imgLoadGen[kind];
+    if (img._blobUrl) { URL.revokeObjectURL(img._blobUrl); img._blobUrl = null; }
+    img.onload = img.onerror = null;
+    img.hidden = true;
+    img.removeAttribute("src");
+    none.hidden = false;
+    none.textContent = "加载中…";
+    imgLoading++;
+    var ver = String(info.ver || Date.now());
+    loadImgBytes(kind, ver, function (done, total) {
+      if (gen !== imgLoadGen[kind]) return;
+      none.textContent = "加载中… " + Math.min(100, Math.round(done * 100 / total)) + "%";
+    }).then(function (bytes) {
+      if (gen !== imgLoadGen[kind]) return;
+      var url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+      img._blobUrl = url;
+      img.onload = function () {
+        if (gen !== imgLoadGen[kind]) { URL.revokeObjectURL(url); return; }
+        img.hidden = false;
+        none.hidden = true;
+      };
+      img.onerror = function () {
+        if (gen !== imgLoadGen[kind]) return;
+        img.hidden = true;
+        none.hidden = false;
+        none.textContent = "图片加载失败";
+      };
+      img.src = url;
+    }).catch(function () {
+      if (gen !== imgLoadGen[kind]) return;
+      img.hidden = true;
+      none.hidden = false;
+      none.textContent = "图片加载失败";
+    }).then(function () {
+      imgLoading = Math.max(0, imgLoading - 1);
+    });
+  }
+
   function updateImgInfo(images) {
     if (!images) return;
     ["car", "bg"].forEach(function (kind) {
       var info = images[kind];
       if (!info) return;
-      var img = $(kind + "CurImg"), none = $(kind + "CurNone");
       var meta = $(kind + "Meta"), rst = $(kind + "Reset");
       meta.textContent = info.custom
         ? ("自定义 · " + fmtSize(info.size))
         : (kind === "car" ? ("内置默认 · " + fmtSize(info.size)) : "未设置");
       rst.disabled = !info.custom;
+      var img = $(kind + "CurImg"), none = $(kind + "CurNone");
       if (info.custom || kind === "car") {
-        none.hidden = true;
-        img.hidden = false;
-        img.onerror = function () {
-          img.hidden = true;
-          none.hidden = false;
-          none.textContent = "图片加载失败";
-        };
-        img.src = "/img?type=" + kind + "&v=" + encodeURIComponent(info.ver || String(Date.now()));
+        // 两张图串行下载: 避免并发请求挤占设备单连接/小缓冲
+        imgQueue = imgQueue.then(function () { startImgLoad(kind, info); })
+          .catch(function () { /* ignore */ });
       } else {
+        imgLoadGen[kind]++;
+        if (img._blobUrl) { URL.revokeObjectURL(img._blobUrl); img._blobUrl = null; }
+        img.onload = img.onerror = null;
         img.hidden = true;
         img.removeAttribute("src");
         none.hidden = false;

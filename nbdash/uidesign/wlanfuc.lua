@@ -14,7 +14,10 @@
 --     GET /theme                → 当前配色 + 自定义图片信息
 --     POST /theme               → 应用配色(body: JSON {bg:"0b1015",...} 或 {reset:1})
 --     POST /upload?type=car|bg  → 上传 PNG 图片(车模/背景); reset=1 恢复默认
---     GET /img?type=car|bg      → 当前生效图片(PNG 二进制, 网页预览用)
+--     GET /img?type=car|bg[&off=N] → 当前生效图片预览(分块 JSON + base64)
+--        返回 { code=1, total=总字节, off=本块偏移, next=下一块偏移, data=base64 }
+--        必须分块: LUATOS_NG 的 httpsrv 把 Lua 响应体一次性 tcp_write, 超过发送缓冲
+--        (几 KB) 的整张 PNG 会发送失败, 手机端表现为"图片加载失败"
 --   注: startScan/getScanResults/applyDevice/clearDevice/hasCred 都由 main.lua 提供;
 --       主题/图片的校验与落盘(根目录 /ui_theme.json /ui_images.json)由 ui.lua 提供
 ------------------------------------------------------------
@@ -135,11 +138,72 @@ local function jsonRes(t)
     return 200, { ["Content-Type"] = "application/json; charset=utf-8" }, json.encode(t)
 end
 
-local function pngRes(data)
-    return 200, {
-        ["Content-Type"] = "image/png",
-        ["Cache-Control"] = "no-store, max-age=0"
-    }, data
+-- 图片预览分块大小(原始字节): 768B → base64 1024 字符, 整包 JSON ~1.1KB,
+-- 保证单次 tcp_write 一定能塞进 lwIP 发送缓冲(否则响应体被截断/发送失败)
+local IMG_CHUNK = 768
+local B64_MAP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+-- 二进制串 → base64(按块处理, 不依赖第三方库)
+local function b64encode(s)
+    local out, n = {}, #s
+    local i = 1
+    while i <= n do
+        local a, b, c = s:byte(i, i + 2)
+        out[#out + 1] = B64_MAP:sub(math.floor(a / 4) + 1, math.floor(a / 4) + 1)
+        local x = (a % 4) * 16 + math.floor((b or 0) / 16)
+        out[#out + 1] = B64_MAP:sub(x + 1, x + 1)
+        if b then
+            local y = (b % 16) * 4 + math.floor((c or 0) / 64)
+            out[#out + 1] = B64_MAP:sub(y + 1, y + 1)
+        else
+            out[#out + 1] = "="
+        end
+        if c then
+            out[#out + 1] = B64_MAP:sub((c % 64) + 1, (c % 64) + 1)
+        else
+            out[#out + 1] = "="
+        end
+        i = i + 3
+    end
+    return table.concat(out)
+end
+
+-- 读取文件某一段并返回 (数据, 总大小); 优先 io.open 定点读(省内存), 失败退回整读
+local function readFileChunk(path, off, len)
+    if io and io.open then
+        local ok, f = pcall(io.open, path, "rb")
+        if ok and f then
+            local ok2, data, total = pcall(function()
+                local sz = f:seek("end")
+                if type(sz) ~= "number" then
+                    return nil, nil
+                end
+                if off >= sz then
+                    return "", sz
+                end
+                f:seek("set", off)
+                local d = f:read(math.min(len, sz - off))
+                return d or "", sz
+            end)
+            pcall(function() f:close() end)
+            if ok2 and type(total) == "number" then
+                if off >= total then
+                    return nil, total
+                end
+                return data, total
+            end
+        end
+    end
+    if io and io.readFile then
+        local ok, all = pcall(io.readFile, path)
+        if ok and type(all) == "string" and #all > 0 then
+            if off >= #all then
+                return nil, #all
+            end
+            return all:sub(off + 1, off + len), #all
+        end
+    end
+    return nil, nil
 end
 
 ------------------------------------------------------------
@@ -261,18 +325,35 @@ local function srv(fd, method, uri, headers, body)
             images = uiImageInfo()
         })
     elseif cmd == "img" then
+        -- 分块返回图片: 整张 PNG 远超 httpsrv 单次响应体上限, 必须切块供网页拼装
         local q = parseQuery(query)
         local p = uiImagePath(q.type)
         if not p then
-            return 404, { ["Content-Type"] = "application/json; charset=utf-8" },
-                json.encode({ code = 0, msg = "暂无图片" })
+            return jsonRes({ code = 0, msg = "暂无图片" })
         end
-        local ok, data = pcall(io.readFile, p)
-        if not ok or type(data) ~= "string" or #data == 0 then
-            return 404, { ["Content-Type"] = "application/json; charset=utf-8" },
-                json.encode({ code = 0, msg = "读取图片失败" })
+        local off = tonumber(q.off) or 0
+        if off < 0 then
+            off = 0
         end
-        return pngRes(data)
+        off = math.floor(off)
+        local chunk, total = readFileChunk(p, off, IMG_CHUNK)
+        if not total or total <= 0 then
+            return jsonRes({ code = 0, msg = "读取图片失败" })
+        end
+        chunk = chunk or ""
+        local nextOff = off + #chunk
+        local res = {
+            code = 1,
+            total = total,
+            off = off,
+            next = nextOff,
+            done = nextOff >= total,
+            data = chunk ~= "" and b64encode(chunk) or ""
+        }
+        return 200, {
+            ["Content-Type"] = "application/json; charset=utf-8",
+            ["Cache-Control"] = "no-store, max-age=0"
+        }, json.encode(res)
     end
 
     return jsonRes({ code = 0, msg = "未知操作: " .. tostring(cmd) })

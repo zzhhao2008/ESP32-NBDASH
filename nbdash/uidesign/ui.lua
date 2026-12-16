@@ -292,13 +292,14 @@ local function realignSub(o, tile)
     lvgl.obj_align(o, tile, lvgl.ALIGN_IN_TOP_RIGHT, -CAP_X, CAP_Y)
 end
 
--- 圆角磁贴(纯背景面板)
+-- 圆角磁贴(背景面板; 自定义背景图生效时由 applyBgMode 置为透明以露出背景图)
 local function mkTile(x, y, w, h)
     local o = lvgl.obj_create(host, nil)
     lvgl.obj_set_size(o, w, h)
     lvgl.obj_set_pos(o, x, y)
     lvgl.obj_set_style_local_radius(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 12)
     lvgl.obj_set_style_local_bg_color(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.panel))
+    lvgl.obj_set_style_local_bg_opa(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
     lvgl.obj_set_style_local_border_width(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
     lvgl.obj_set_style_local_pad_all(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
     return skinAdd(skin.panel, o)
@@ -612,6 +613,32 @@ local function clearCanvas()
 end
 
 ------------------------------------------------------------
+-- 自定义背景图模式
+--   背景图生效时:
+--    ① 右侧磁贴改为全透明(否则磁贴的 panel 底色会盖住背景图);
+--    ② 粒子画布整块隐藏并停掉粒子(画布是不透明位图, 每帧要铺页面底色,
+--      放在背景图上会压出一块纯色方块, 无法透出背景图)。
+--   背景图移除后原样恢复。
+------------------------------------------------------------
+local function applyBgMode()
+    local on = (manifest.bg ~= nil) and (ui.bgImg ~= nil)
+    g.bgOn = on
+    local opa = on and lvgl.OPA_TRANSP or 255
+    for _, o in ipairs(skin.panel) do
+        lvgl.obj_set_style_local_bg_opa(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, opa)
+    end
+    if ui.cv then
+        lvgl.obj_set_hidden(ui.cv, on)
+    end
+    if on then
+        parts = {}
+        g.fxAcc = 0
+    elseif g.fxOn then
+        clearCanvas()
+    end
+end
+
+------------------------------------------------------------
 -- build: 创建全部组件
 ------------------------------------------------------------
 function buildUI()
@@ -804,6 +831,9 @@ function buildUI()
     lvgl.obj_set_style_local_opa_scale(ui.lock, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
     lvgl.obj_set_hidden(ui.lock, false)
     g.scene = "lock"
+
+    -- 启动时若已加载自定义背景图: 磁贴透明 + 隐藏粒子层
+    applyBgMode()
 
     g.on = true
     return ui
@@ -1341,8 +1371,8 @@ function uiTick(dt)
         COL_SPARK = lvgl.color_hex(boost and C.sparkBoost or C.spark)
     end
 
-    -- 粒子层
-    if g.fxOn then
+    -- 粒子层(自定义背景图生效时关闭: 不透明画布会遮住背景图)
+    if g.fxOn and not g.bgOn then
         local pk = clamp(g.spd / 70, 0, 1)
         if pk > 0.02 or #parts > 0 then
             stepParticles(dt, pk)
@@ -1514,6 +1544,7 @@ local function applyImage(kind, path)
                 lvgl.obj_set_hidden(ui.bgImg, true)
             end
         end
+        applyBgMode()
     end
 end
 
