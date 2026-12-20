@@ -29,4 +29,9 @@ end
 qlcd.lvgl_register()
 
 pwm.open(13, 5000, 0)
-pwm.fade(13,100,500)
+function setBL(v)
+    if v == nil then
+        v = 100
+    end
+    pwm.fade(13, v, 500)
+end

@@ -1,4 +1,3 @@
-
 powerKey = gpio.setup(40, 1) -- SMCT特有的，控制LDO上电
 
 -- QLCD
@@ -32,4 +31,17 @@ end
 qlcd.lvgl_register()
 
 pwm.open(8, 5000, 0)
-pwm.fade(8,100,500)
+
+function setBL(v)
+    if v == nil then
+        v = 100
+    end
+    pwm.fade(8, v, 500)
+end
+
+sys.timerStart(function()
+    gpio.debounce(0, 20, 0)
+    Key_HOME = gpio.setup(0, function()
+        powerKey(0)
+    end, nil, gpio.FALLING)
+end,1500)
