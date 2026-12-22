@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NBDASH · APEX 仪表盘预览</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: #070b0f; color: #9fb0bd;
+    font-family: system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 18px; box-sizing: border-box; min-height: 100vh;
+  }
+  .stage {
+    position: relative; width: 640px; height: 480px; border-radius: 18px; overflow: hidden;
+    box-shadow: 0 18px 60px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.06);
+    background: #000;
+  }
+  #cv { width: 640px; height: 480px; display: block; image-rendering: pixelated; }
+  .hud {
+    position: absolute; left: 12px; bottom: 10px; right: 12px;
+    display: flex; justify-content: space-between; align-items: center; pointer-events: none;
+    font-size: 11px; color: #6f8290; text-shadow: 0 1px 2px #000; letter-spacing: .02em;
+  }
+  .hud b { color: #b9ccd8; font-weight: 500; }
+  .bar { width: 640px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .bar button {
+    background: #121a22; color: #a9bcc9; border: 1px solid #22303c; border-radius: 8px;
+    padding: 6px 10px; font-size: 12px; cursor: pointer; font-family: inherit;
+  }
+  .bar button:hover { background: #1a2630; color: #e8f1f6; }
+  .bar button.on { border-color: #00c896; color: #7af0d0; }
+  .bar .sp { flex: 1; }
+  .tip { width: 640px; font-size: 12px; color: #5d7080; line-height: 1.7; }
+  .tip code { color: #8fe9d2; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <canvas id="cv" width="320" height="240"></canvas>
+  <div class="hud"><span id="phase">—</span><span id="clock">0.0s</span></div>
+</div>
+<div class="bar" id="phases"></div>
+<div class="tip">
+  这是 <code>nbdash/speedui/ui.lua</code> 新版「APEX 赛道仪表」的浏览器等比预览（320×240，2 倍放大，像素对齐与真机一致）。
+  与 <code>preview/main.lua</code> 使用同一时间轴：锁车驻车 → 点火扫表 → 起步 → 巡航 → 全油门 → 高速红闪 → 动能回收 → A 档慢行 → 停车 → 低电告警 → 锁车 → 离线重连。
+</div>
+<script>
+(function () {
+  'use strict';
+  var cv = document.getElementById('cv');
+  var ctx = cv.getContext('2d');
+  var W = 320, H = 240;
+
+  /* ================= 主题（与 ui.lua THEME_DEFAULT 一致） ================= */
+  var TKEYS = ['bg','panel','track','text','dim','accent','amber','green','orange','red','stale','spark','sparkBoost'];
+  var TDEF = { bg:0x0b1015, panel:0x151e27, track:0x1e2a35, text:0xe8f1f6, dim:0x74848f,
+    accent:0x00c896, amber:0xf5a623, green:0x36c26e, orange:0xff9f43, red:0xe0555a,
+    stale:0x3c4a57, spark:0xc6f5e6, sparkBoost:0xff4bd8 };
+  var PALETTES = [
+    { name: '默认暗夜', c: TDEF },
+    { name: '极光蓝海', c: { bg:0x07101c, panel:0x112233, track:0x1c3350, text:0xeaf2ff, dim:0x7089a8,
+      accent:0x22d3ee, amber:0xfbbf24, green:0x34d399, orange:0xfb923c, red:0xf87171, stale:0x334155, spark:0xcffafe, sparkBoost:0xff4bd8 } },
+    { name: '赛道赤焰', c: { bg:0x120a0a, panel:0x241416, track:0x3a2020, text:0xf8ecec, dim:0x9c8686,
+      accent:0xff5a36, amber:0xf5b942, green:0x3ddc97, orange:0xff9f43, red:0xff3b30, stale:0x473030, spark:0xffe3d6, sparkBoost:0xff2d55 } }
+  ];
+  var C = {};
+  function setPalette(p) {
+    TKEYS.forEach(function (k) { C[k] = p.c[k]; });
+  }
+  function hex(n) { return '#' + ('000000' + (n >>> 0).toString(16)).slice(-6); }
+  function mix(a, b, t) {
+    var ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    var br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    var r = Math.round(ar + (br - ar) * t), g = Math.round(ag + (bg - ag) * t), bl = Math.round(ab + (bb - ab) * t);
+    return (r << 16) | (g << 8) | bl;
+  }
+  function rgba(n, a) {
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function easeOut(t) { return 1 - (1 - t) * (1 - t); }
+  function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+
+  /* ================= 几何（与 ui.lua 尺寸常量一致） ================= */
+  var CX = 160, CY = 113, R_OUT = 91, RING_W = 12;
+  var ARC_X = 69, ARC_Y = 22, ARC_SZ = 182;         // 弧控件 & FX 画布
+  var A0 = 170, SWEEP = 200, SPD_MAX = 80, REDLINE = 62;
+  var FCX = CX - ARC_X, FCY = CY - ARC_Y;           // 画布内环心 (91,91)
+  var R_IN = R_OUT - RING_W;                        // 79
+  var ALARM_BAT = 20;
+
+  function ptAt(cx, cy, r, deg) {
+    var a = deg * Math.PI / 180;
+    return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  }
+  function speedDeg(v) { return A0 + SWEEP * clamp(v / SPD_MAX, 0, 1); }
+
+  /* ================= 字体辅助 ================= */
+  var F_SANS = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
+  var F_JBM = 'bold 56px "Bahnschrift", "DIN Alternate", "Consolas", "Courier New", monospace';
+  function font(px, jbm) { ctx.font = jbm ? F_JBM : (px + 'px ' + F_SANS); }
+  // 基线=顶端（近似 LVGL 的顶部对齐）
+  function text(str, x, y, px, color, opt) {
+    opt = opt || {};
+    font(px, opt.jbm);
+    ctx.fillStyle = hex(color);
+    ctx.textBaseline = 'alphabetic';
+    var asc = px * 0.86;
+    ctx.textAlign = opt.align || 'left';
+    if (opt.jbm) {
+      // JBM56: 每字符等宽 34px 前进, 行盒高 56(asc 46, desc 10); y 为行盒顶
+      var adv = opt.adv || 34;
+      var n = str.length;
+      var total = n * adv;
+      var sx = opt.align === 'center' ? x - total / 2 : (opt.align === 'right' ? x - total : x);
+      ctx.textAlign = 'center';
+      for (var i = 0; i < n; i++) ctx.fillText(str[i], sx + adv * (i + 0.5), y + 46);
+      ctx.textAlign = 'left';
+      return total;
+    }
+    ctx.fillText(str, x, y + asc);
+    return ctx.measureText(str).width;
+  }
+  function measure(str, px, jbm) {
+    if (jbm) return str.length * 34;
+    font(px, false);
+    return ctx.measureText(str).width;
+  }
+  function rrect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function fillRR(x, y, w, h, r, color, alpha) {
+    if (w <= 0 || h <= 0) return;
+    ctx.globalAlpha = alpha == null ? 1 : alpha;
+    ctx.fillStyle = hex(color);
+    rrect(x, y, w, h, r);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  function arcStroke(cx, cy, r, d0, d1, w, color, alpha) {
+    ctx.globalAlpha = alpha == null ? 1 : alpha;
+    ctx.strokeStyle = hex(color);
+    ctx.lineWidth = w;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, d0 * Math.PI / 180, d1 * Math.PI / 180, false);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  /* ================= 假数据时间轴（与 preview/main.lua 同步） ================= */
+  var CYCLE = 78;
+  var PHASES = [
+    [0, '锁车驻车'], [5, '解锁 → 点火'], [7, '起步加速'], [12, '巡航 42'], [18, '收油滑行'],
+    [20.5, '全油门加速'], [25, '高速巡航 · 红闪'], [32, '减速'], [36, '强动能回收'],
+    [40, 'A 档慢行'], [44, '停车待机'], [48, '再次加速'], [52, '巡航 · 低电告警'],
+    [56, '锁车'], [60, '锁车驻车 · 低电'], [66, '解锁 → 点火'], [68, '待机'],
+    [72, '离线'], [75, '恢复在线']
+  ];
+  function phaseAt(t) {
+    var p = PHASES[0][1];
+    for (var i = 0; i < PHASES.length; i++) if (t >= PHASES[i][0]) p = PHASES[i][1];
+    return p;
+  }
+  function seg(t, t0, t1, a, b) { return lerp(a, b, clamp((t - t0) / (t1 - t0), 0, 1)); }
+  function smooth(t, t0, t1, a, b) { return lerp(a, b, easeInOut(clamp((t - t0) / (t1 - t0), 0, 1))); }
+  function batteryAt(t) {
+    if (t < 7) return 78;
+    if (t < 52) return 78 - (t - 7) * (59 / 45);
+    return 18;
+  }
+  function lockedAt(t) { return t < 5 || (t >= 56 && t < 66); }
+  function gearAt(t) {
+    if (t < 40) return 3;
+    if (t < 44) return 0;
+    if (t < 48) return 1;
+    if (t < 56) return 2;
+    if (t < 66) return 3;
+    return 0;
+  }
+  function speedAt(t) {
+    if (t < 7) return 0;
+    if (t < 12) return 34 * easeOut((t - 7) / 5);
+    if (t < 18) return 42 + 2.2 * Math.sin((t - 12) * 1.1);
+    if (t < 20.5) return smooth(t, 18, 20.5, 44, 30);
+    if (t < 25) return smooth(t, 20.5, 25, 30, 64);
+    if (t < 32) return 64 + 5 * easeOut(clamp((t - 25) / 2, 0, 1)) + 1.6 * Math.sin((t - 25) * 1.6);
+    if (t < 36) return smooth(t, 32, 36, 70, 44);
+    if (t < 40) return smooth(t, 36, 40, 44, 6);
+    if (t < 44) return 12 + 1.5 * Math.sin((t - 40) * 1.3);
+    if (t < 46) return smooth(t, 44, 46, 12, 0);
+    if (t < 48) return 0;
+    if (t < 52) return smooth(t, 48, 52, 0, 52);
+    if (t < 56) return 51 + 1.2 * Math.sin((t - 52) * 0.8);
+    return 0;
+  }
+  function powerAt(t) {
+    if (t < 7) return 0;
+    if (t < 12) return 900 + 450 * Math.sin((t - 7) * 1.4) * clamp((t - 7) / 1.2, 0, 1);
+    if (t < 18) return 420 + 140 * Math.sin((t - 12) * 1.3);
+    if (t < 20.5) return 80;
+    if (t < 25) return 2250 + 150 * Math.sin((t - 20.5) * 2.0);
+    if (t < 32) return 2450 + 200 * Math.sin((t - 25) * 0.9);
+    if (t < 36) return lerp(-180, -400, (t - 32) / 4);
+    if (t < 40) return -950 + 60 * Math.sin((t - 36) * 1.5);
+    if (t < 44) return 160 + 50 * Math.sin((t - 40) * 1.6);
+    if (t < 46) return lerp(60, 0, clamp((t - 44) / 2, 0, 1));
+    if (t < 48) return 0;
+    if (t < 52) return 1450 + 100 * Math.sin((t - 48) * 2.0);
+    if (t < 56) return 650 + 120 * Math.sin((t - 52) * 1.4);
+    return 0;
+  }
+  function offlineAt(t) { return t >= 72 && t < 75; }
+
+  /* ================= 运行状态 ================= */
+  var G = {
+    t: 0, frame: 0, paused: false, palIdx: 0,
+    // 目标值 & 平滑值
+    spdT: 0, spd: 0, pwT: 0, pw: 0, batT: 78, bat: 78, batValid: true,
+    volt: 50, current: null, rng: 42.9, trip: 12.3, rideT: 4980,
+    gear: 3, locked: false, lockedKnown: false, stale: false,
+    // 动效状态
+    prevSpd: 0, accel: 0, boost: false, boostK: 0, blinkT: 0,
+    boot: 0, gearFlash: 0, lastGear: null,
+    staTxt: '在线', staErr: false,
+    // 场景 & 过场
+    scene: 'lock', dashOpa: 255, carX: 118, carOpa: 255, lockOpa: 255, lockPulseT: 0,
+    lockVis: true, carVis: true,
+    bootAt: 0,
+    // 粒子
+    parts: [], fxAcc: 0, fxMode: 0,
+    // 在线状态
+    online: true,
+    // 收油滑行时 trip 积分用
+    lastSnapT: -1
+  };
+  var CAR_X = 118, CAR_Y = 24, CAR_OFF = 330;
+  var LOCK_CX = 72, LOCK_CY = 112, LOCK_R = 46, LOCK_ICON_X = 52, LOCK_ICON_Y = 86;
+
+  /* ================= 过场：简化的 tween / 定时 ================= */
+  var tweens = [], timers = [];
+  function tween(o) { o.t = 0; tweens.push(o); return o; }
+  function after(sec, fn) { timers.push({ t: sec, fn: fn }); }
+  function stepTimers(dt) {
+    for (var i = timers.length - 1; i >= 0; i--) {
+      timers[i].t -= dt;
+      if (timers[i].t <= 0) { var fn = timers[i].fn; timers.splice(i, 1); fn(); }
+    }
+    for (var j = tweens.length - 1; j >= 0; j--) {
+      var tw = tweens[j];
+      tw.t += dt;
+      var k = clamp(tw.t / tw.dur, 0, 1);
+      var e = tw.ease ? tw.ease(k) : easeOut(k);
+      G[tw.key] = tw.from + (tw.to - tw.from) * e;
+      if (k >= 1) tweens.splice(j, 1);
+    }
+  }
+  function killTweens() { tweens.length = 0; timers.length = 0; }
+
+  function sceneSet(name, instant) {
+    G.scene = name;
+    killTweens();
+    if (name === 'lock') {
+      G.dashVis = false; G.carVis = true; G.lockVis = true;
+      G.carX = CAR_X; G.carOpa = 255; G.lockOpa = 255; G.dashOpa = 255;
+    } else if (name === 'dash') {
+      G.carVis = false; G.lockVis = false; G.dashVis = true;
+      G.dashOpa = 255;
+      G.boot = 0.72 * 1000;
+    } else {
+      G.carVis = false; G.lockVis = false; G.dashVis = false;
+    }
+  }
+  function playLock() {
+    G.sceneBusy = true;
+    // 仪表淡出
+    tween({ key: 'dashOpa', from: G.dashOpa, to: 0, dur: 0.18, ease: function (k) { return k; } });
+    after(0.20, function () {
+      G.scene = 'lock'; G.dashVis = false;
+      G.lockVis = true; G.lockOpa = 0; G.carVis = true;
+      G.carX = CAR_OFF; G.carOpa = 0;
+      tween({ key: 'lockOpa', from: 0, to: 255, dur: 0.22 });
+      tween({ key: 'carX', from: CAR_OFF, to: CAR_X, dur: 0.46 });
+      tween({ key: 'carOpa', from: 0, to: 255, dur: 0.30 });
+      after(0.50, function () { G.sceneBusy = false; G.carX = CAR_X; G.carOpa = 255; G.lockOpa = 255; });
+    });
+  }
+  function playUnlock() {
+    G.sceneBusy = true;
+    G.scene = 'dash';
+    G.carVis = true; G.lockVis = true;
+    tween({ key: 'carX', from: CAR_X, to: CAR_OFF, dur: 0.40, ease: function (k) { return k * k; } });
+    tween({ key: 'carOpa', from: 255, to: 0, dur: 0.40 });
+    tween({ key: 'lockOpa', from: 255, to: 0, dur: 0.28 });
+    after(0.44, function () {
+      G.carVis = false; G.lockVis = false;
+      G.dashVis = true; G.dashOpa = 0;
+      tween({ key: 'dashOpa', from: 0, to: 255, dur: 0.20 });
+      after(0.22, function () { G.dashOpa = 255; G.sceneBusy = false; });
+    });
+  }
+
+  function updateDashFromSnap(s) {
+    // 等价于 ui.lua updateDash(info)
+    if (s.stale) { dashClear(s.msg || '离线'); return; }
+    G.stale = false;
+    G.spdT = s.speed; G.pwT = s.power; G.batT = s.battery; G.batValid = true;
+    G.volt = s.voltage; G.current = s.current; G.rng = s.range; G.trip = s.trip; G.rideT = s.ride_time;
+    var gearTxt = s.locked ? 'P' : (s.gear === 0 ? 'A' : String(s.gear));
+    if (gearTxt !== G.gearTxt) {
+      if (G.gearTxt !== undefined && !s.locked) G.gearFlash = 0.32;
+      G.gearTxt = gearTxt;
+    }
+    G.gear = s.gear;
+    var lk = !!s.locked;
+    var changed = (lk !== G.locked);
+    if (!G.lockedKnown) {
+      G.lockedKnown = true; G.locked = lk;
+      if ((G.scene === 'lock') !== lk) {
+        if (lk) playLock(); else playUnlock();
+      }
+    } else if (changed) {
+      G.locked = lk;
+      if (lk) playLock(); else { G.gearTxt = undefined; G.lastGear = undefined; playUnlock(); }
+    }
+  }
+  function dashClear(msg) {
+    G.stale = true;
+    G.spdT = 0; G.spd = 0; G.pwT = 0; G.pw = 0; G.prevSpd = 0; G.accel = 0; G.boost = false;
+    G.locked = false; G.batValid = false; G.bat = 0; G.blinkT = 0;
+    G.clearMsg = msg || '离线';
+    G.gearTxt = '-';
+  }
+
+  /* ================= 粒子（速度线 / 回收线） ================= */
+  var MAXP = 38;
+  function spawnParticle(k, regen) {
+    var y = FCY - 46 + Math.random() * 84;
+    if (regen) {
+      var side = Math.random() < 0.5 ? -1 : 1;
+      var r = 60 + Math.random() * 26;
+      var px = FCX + side * r;
+      var py = y;
+      var v = 170 + 220 * Math.random();
+      G.parts.push({ x: px, y: py, vx: -side * v, vy: (FCY - py) * 0.5, age: 0,
+        life: 0.26 + 0.26 * Math.random(), a0: 150 + 90 * Math.random(), w: Math.random() < 0.3 ? 2.4 : 1.6, regen: true });
+    } else {
+      var s2 = Math.random() < 0.5 ? -1 : 1;
+      var x0 = FCX + s2 * (28 + Math.random() * 20);
+      var sp = (130 + 520 * k) * (0.7 + 0.6 * Math.random());
+      G.parts.push({ x: x0, y: y, vx: s2 * sp, vy: (Math.random() - 0.5) * 40 * (0.3 + k), age: 0,
+        life: 0.20 + 0.30 * Math.random(), a0: 150 + 90 * Math.random(), w: Math.random() < 0.3 ? 2.4 : 1.6, regen: false });
+    }
+  }
+  function stepParticles(dt, k) {
+    var rate = G.fxMode === 2 ? (24 + 28 * Math.abs(G.pw) / 1000) : (G.fxMode === 1 ? (10 + 78 * k) : 0);
+    G.fxAcc += Math.min(rate, 70) * dt;
+    while (G.fxAcc >= 1) {
+      G.fxAcc -= 1;
+      if (G.parts.length < MAXP) spawnParticle(k, G.fxMode === 2);
+    }
+    for (var i = G.parts.length - 1; i >= 0; i--) {
+      var p = G.parts[i];
+      p.age += dt;
+      if (p.age >= p.life) { G.parts.splice(i, 1); continue; }
+      var acc = p.regen ? 0.25 : 0.55;
+      p.vx *= (1 + acc * dt); p.vy *= (1 + acc * dt);
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.x < -10 || p.x > ARC_SZ + 10 || p.y < -10 || p.y > ARC_SZ + 10) G.parts.splice(i, 1);
+    }
+  }
+
+  /* ================= 渲染：FX 画布层 ================= */
+  function drawFx(k, boost, tierColor, regen, t, sweepK, boostFx) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(ARC_X, ARC_Y, ARC_SZ, ARC_SZ); ctx.clip();
+    ctx.translate(ARC_X, ARC_Y);
+    // 刻度
+    var tickDim = mix(C.bg, C.dim, 0.46);
+    var tickRed = mix(C.bg, C.red, 0.50);
+    for (var v = 0; v <= SPD_MAX; v += 5) {
+      var major = (v % 10 === 0);
+      var a = speedDeg(v);
+      var r0 = major ? 64 : 68;
+      var p1 = ptAt(FCX, FCY, r0, a), p2 = ptAt(FCX, FCY, 72, a);
+      var col = tickDim, op = 1;
+      if (v >= REDLINE) col = tickRed;
+      if (v > 0 && v <= k * SPD_MAX + 0.3) {
+        col = (v >= REDLINE) ? C.red : tierColor; op = 0.95;
+      }
+      ctx.strokeStyle = rgba(col, op);
+      ctx.lineWidth = major ? 2 : 1;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+    }
+    // 待机心跳：起点处呼吸光点
+    if (k < 0.012) {
+      var pulse = 0.5 + 0.5 * Math.sin(t * 3.4);
+      var pdot = ptAt(FCX, FCY, 85.5, A0);
+      ctx.fillStyle = rgba(C.accent, 0.25 + 0.55 * pulse);
+      ctx.beginPath(); ctx.arc(pdot[0], pdot[1], 2.6 + 0.8 * pulse, 0, Math.PI * 2); ctx.fill();
+    }
+    // 高转光晕(在弧之下、画布裁剪范围内)
+    if (boostFx) {
+      var gl = 0.16 + 0.20 * (0.5 + 0.5 * Math.sin(t * 13.0));
+      arcStroke(FCX, FCY, 85, A0, A0 + SWEEP * Math.max(sweepK, 0.02), 20, C.sparkBoost, gl);
+    }
+    // 粒子速度线
+    if (G.parts.length) {
+      for (var i = 0; i < G.parts.length; i++) {
+        var p = G.parts[i];
+        var fade = clamp(p.age / 0.04, 0, 1) * clamp((p.life - p.age) / (p.life * 0.5), 0, 1);
+        var ex = clamp(Math.min(p.x, ARC_SZ - p.x, p.y, ARC_SZ - p.y) / 12, 0, 1);
+        var al = (p.a0 / 255) * fade * ex;
+        if (al <= 0.03) continue;
+        var tl = p.regen ? 0.040 : (0.040 + 0.035 * k);
+        ctx.strokeStyle = rgba(p.regen ? C.green : (boost ? C.sparkBoost : C.spark), al);
+        ctx.lineWidth = p.w; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * tl, p.y - p.vy * tl); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /* ================= 渲染：锁车场景 ================= */
+  var carImg = new Image(); carImg.src = '../car.png';
+  var lockImg = new Image(); lockImg.src = '../lock.png';
+  function drawLockScene(t) {
+    var pulse = 0.5 + 0.5 * Math.sin(t * 3.6);
+    // 车
+    if (G.carVis) {
+      ctx.globalAlpha = clamp(G.carOpa / 255, 0, 1);
+      ctx.drawImage(carImg, G.carX, CAR_Y);
+      ctx.globalAlpha = 1;
+    }
+    // 锁车环 + 小锁 + 文案
+    if (G.lockVis) {
+      var lo = clamp(G.lockOpa / 255, 0, 1);
+      ctx.globalAlpha = lo;
+      arcStroke(LOCK_CX, LOCK_CY, LOCK_R, 135, 405, 8, C.track, 1);
+      arcStroke(LOCK_CX, LOCK_CY, LOCK_R, 135, 405, 8, C.amber, 0.72 + 0.28 * pulse);
+      ctx.globalAlpha = lo * (0.72 + 0.28 * pulse);
+      ctx.drawImage(lockImg, LOCK_ICON_X, LOCK_ICON_Y);
+      ctx.globalAlpha = lo;
+      text('已锁车', LOCK_CX, 166, 16, C.amber, { align: 'center' });
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /* ================= 渲染：顶栏 ================= */
+  function drawTopBar() {
+    // 轨道线
+    ctx.fillStyle = hex(C.track);
+    ctx.fillRect(0, 20, W, 2);
+    ctx.fillStyle = hex(C.accent);
+    ctx.fillRect(0, 20, 46, 2);
+    // 状态点 + 文本
+    var dotCol = G.staErr ? C.red : (G.staTxt === '在线' ? C.green : C.amber);
+    var dop = G.staTxt === '在线' ? (0.55 + 0.45 * (0.5 + 0.5 * Math.sin(G.t * 3.0))) : (Math.sin(G.t * 9) > 0 ? 1 : 0.35);
+    if (G.stale) { dotCol = C.amber; }
+    ctx.globalAlpha = dop;
+    ctx.fillStyle = hex(dotCol);
+    ctx.beginPath(); ctx.arc(12, 10, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+    var stxt = G.stale ? (G.staTxt || '离线') : G.staTxt;
+    text(stxt, 21, 3, 12, G.staErr ? C.red : (G.staTxt === '在线' ? C.green : C.dim));
+  }
+
+  function speedColorTier(v) {
+    if (v >= REDLINE) return C.red;
+    if (v >= 45) return C.amber;
+    return C.accent;
+  }
+  function batteryColorTier(v) {
+    if (v < ALARM_BAT) return C.red;
+    if (v < 40) return C.amber;
+    return C.accent;
+  }
+  function fmtTime(sec) {
+    sec = Math.floor(sec || 0);
+    var m = Math.floor(sec / 60), h = Math.floor(m / 60);
+    if (h > 0) return h + 'h' + ('0' + (m % 60)).slice(-2) + 'm';
+    return m + 'm';
+  }
+  function fmtDist(km) { return km >= 100 ? km.toFixed(0) : km.toFixed(1); }
+
+  /* ================= 渲染：仪表盘 ================= */
+  function drawDash(t) {
+    var opa = clamp(G.dashOpa / 255, 0, 1);
+    if (opa <= 0.01) return;
+    ctx.globalAlpha = opa;
+
+    var stale = G.stale;
+    var k = stale ? 0 : clamp(G.spd / SPD_MAX, 0, 1);
+    var tier = G.locked ? C.stale : speedColorTier(G.spd);
+    var booting = G.boot > 0 && !stale;
+
+    // ---- 仪表根容器淡入时整体右侧滑入 6px（对应 contSlide） ----
+    // （简化为透明度 + 元素逐项绘制）
+
+    // ---- 速度弧 ----
+    var sweepK = k;
+    if (booting) {
+      var bt = 1 - G.boot / 720;
+      sweepK = bt < 0.42 ? easeOut(bt / 0.42) : 1 - easeInOut((bt - 0.42) / 0.58);
+    }
+    // 红区（62~80）底纹
+    arcStroke(CX, CY, (R_OUT + R_IN) / 2, speedDeg(REDLINE), speedDeg(SPD_MAX), RING_W, mix(C.track, C.red, 0.42), 1);
+    arcStroke(CX, CY, (R_OUT + R_IN) / 2, A0, A0 + SWEEP, RING_W, C.track, 1);
+
+    // FX 画布层（在弧之下）
+    var boostFx = G.boost && !stale && k > 0.22;
+    if (!G.fxOff) drawFx(k, G.boost, tier, G.fxMode === 2, t, sweepK, boostFx);
+
+
+    // 指示弧
+    if (stale ? false : (sweepK >= 0.005 || booting)) {
+      arcStroke(CX, CY, (R_OUT + R_IN) / 2, A0, A0 + SWEEP * Math.max(sweepK, 0.005), RING_W, tier, 1);
+    }
+
+    // ---- 车速数字 ----
+    var spdTxt, spdCol = C.text;
+    if (stale) { spdTxt = '--'; spdCol = C.dim; }
+    else {
+      spdTxt = String(Math.floor(G.spd + 0.5));
+      if (G.locked) { spdCol = C.dim; }
+      else if (G.spd >= REDLINE) {
+        spdCol = (Math.floor(G.blinkT * 3.5 * 2) % 2 === 0) ? C.red : C.text;
+      }
+    }
+    text(spdTxt, CX, CY - 12 - 28, 56, spdCol, { jbm: true, align: 'center' });
+    text('km/h', CX, CY + 22, 12, C.dim, { align: 'center' });
+
+    // 状态
+    var stTxt, stCol;
+    if (stale) { stTxt = G.clearMsg || '离线'; stCol = C.amber; }
+    else if (G.locked) { stTxt = '已锁车'; stCol = C.amber; }
+    else if (G.spdT > 1) { stTxt = '行驶中'; stCol = C.accent; }
+    else { stTxt = '待机'; stCol = C.dim; }
+    text(stTxt, CX, CY + 40, 16, stCol, { align: 'center' });
+
+    // ---- 档位徽标（右上） ----
+    var gx = 266, gy = 24, gs = 46;
+    var gtxt = stale ? '-' : (G.locked ? 'P' : (G.gear === 0 ? 'A' : String(G.gear)));
+    var gcol = stale ? C.dim : (G.locked ? C.amber : C.accent);
+    var flash = clamp(G.gearFlash / 0.32, 0, 1);
+    fillRR(gx, gy, gs, gs, 10, flash > 0 ? mix(C.panel, C.accent, flash) : C.panel, 1);
+    ctx.strokeStyle = rgba(gcol, 1); ctx.lineWidth = 2;
+    rrect(gx + 1, gy + 1, gs - 2, gs - 2, 9); ctx.stroke();
+    text(gtxt, gx + gs / 2, gy + (gs - 56) / 2, 56, flash > 0.35 ? C.bg : gcol, { jbm: true, align: 'center' });
+    text('档位', gx + gs / 2, gy + gs + 5, 12, C.dim, { align: 'center' });
+
+    // ---- 左列：电量 ----
+    text('电量', 10, 28, 12, C.dim);
+    var bt = stale ? 0 : Math.floor(G.bat + 0.5);
+    var bcol = batteryColorTier(bt);
+    if (stale || !G.batValid) {
+      text('--', 4, 36, 56, C.dim, { jbm: true });
+    } else if (bt >= 100) {
+      text('100%', 8, 52, 22, bt < ALARM_BAT ? C.red : C.text);
+    } else {
+      var alarmBlink = bt < ALARM_BAT && (Math.floor(t * 2.4) % 2 === 0);
+      text(String(bt), 4, 36, 56, alarmBlink ? C.red : C.text, { jbm: true });
+      text('%', 4 + 68 + 4, 51, 16, C.dim);
+    }
+    // 8 段电量条
+    var segN = stale ? 0 : Math.round(clamp(G.bat, 0, 100) / 100 * 8);
+    for (var i = 0; i < 8; i++) {
+      var lit = i < segN;
+      var sc = lit ? bcol : C.track;
+      if (lit && bt < ALARM_BAT && (Math.floor(t * 2.4) % 2 === 0)) sc = mix(bcol, C.track, 0.55);
+      fillRR(6 + i * 7, 98, 5, 8, 2, stale ? C.track : sc, 1);
+    }
+    // 电压 / 电流
+    text('电压', 10, 117, 12, C.dim);
+    text(stale ? '--' : G.volt.toFixed(1) + 'V', 10, 131, 16, stale ? C.dim : C.text);
+    text('电流', 10, 156, 12, C.dim);
+    var curTxt = '--', curCol = C.dim;
+    if (!stale && G.volt > 1) {
+      var cur = G.current != null ? G.current : G.pw / G.volt;
+      curTxt = cur.toFixed(1) + 'A';
+      curCol = cur > 0.5 ? C.orange : (cur < -0.5 ? C.green : C.dim);
+    }
+    text(curTxt, 10, 170, 16, curCol);
+
+    // ---- 右列：续航 / 里程 / 骑行 ----
+    text('续航', 264, 96, 12, C.dim);
+    if (stale) { text('--', 260, 110, 22, C.dim); }
+    else {
+      var rt = fmtDist(G.rng);
+      var rw = text(rt, 260, 110, 22, C.text);
+      text('km', 260 + rw + 2, 119, 12, C.dim);
+    }
+    text('里程', 264, 144, 12, C.dim);
+    if (stale) { text('--', 260, 158, 22, C.dim); }
+    else {
+      var tt = fmtDist(G.trip);
+      var tw2 = text(tt, 260, 158, 22, C.text);
+      text('km', 260 + tw2 + 2, 167, 12, C.dim);
+    }
+    text('骑行', 264, 192, 12, C.dim);
+    text(stale ? '--' : fmtTime(G.rideT), 260, 206, 16, stale ? C.dim : C.text);
+
+    // ---- 底部：功率（中心零点） ----
+    var bx = 62, by = 217, bw = 96, bh = 10, bc = bx + bw / 2;
+    fillRR(bx, by, bw, bh, 5, C.track, 1);
+    var w = stale ? 0 : Math.round(G.pw);
+    var pwCol = C.dim, pwTxt = '0W', side = 0;
+    if (!stale) {
+      if (w > 5) { pwCol = C.orange; pwTxt = w + 'W'; side = 1; }
+      else if (w < -5) { pwCol = C.green; pwTxt = '回收' + (-w) + 'W'; side = -1; }
+    }
+    var fillW = 0;
+    if (side !== 0) fillW = clamp(Math.abs(w) / 3000, 0, 1) * 46;
+    if (booting) {
+      // 点火扫表：功率条来回自检
+      var btt = 1 - G.boot / 720;
+      fillW = 46 * (0.5 - 0.5 * Math.cos(btt * Math.PI * 2));
+      side = 1; pwCol = C.orange;
+    }
+    if (side > 0) fillRR(bc + 2, by, fillW, bh, 5, pwCol, 1);
+    else if (side < 0) fillRR(bc - 2 - fillW, by, fillW, bh, 5, pwCol, 1);
+    // 中心刻度
+    ctx.fillStyle = hex(C.bg); ctx.fillRect(bc - 1, by - 2, 2, bh + 4);
+    ctx.fillStyle = hex(mix(C.dim, C.track, 0.3)); ctx.fillRect(bc - 1, by - 3, 2, 2); ctx.fillRect(bc - 1, by + bh + 1, 2, 2);
+    if (booting) pwTxt = '自检';
+    text(pwTxt, 166, 211, 16, side === 0 ? C.dim : pwCol);
+
+    ctx.globalAlpha = 1;
+  }
+
+  /* ================= 主循环 ================= */
+  function updateDemo(dt) {
+    G.t += dt;
+    if (G.t >= CYCLE) { G.t -= CYCLE; }
+    var t = G.t;
+
+    // 60fps(浏览器) 下的数据采样节流: 等价 main.lua 每 5 帧喂一次
+    G.frame++;
+    if (G.frame % 5 === 0) {
+      if (offlineAt(t)) {
+        if (!G.stale) {
+          G.stale = true; G.staTxt = '断开, 自动重连'; G.staErr = false;
+          dashClear('离线, 自动重连中…');
+        }
+      } else {
+        if (G.stale && G.online) {
+          // 重新上线
+          G.stale = false; G.staTxt = '在线'; G.staErr = false;
+        }
+        var bat = batteryAt(t);
+        var spd = speedAt(t), pwr = powerAt(t);
+        var dtData = dt * 5;
+        if (Math.abs(spd) > 0.5 || Math.abs(pwr) > 50) {
+          G.rideT += dtData;
+          G.trip += spd * dtData / 3600;
+        }
+        updateDashFromSnap({
+          speed: spd, power: pwr, battery: Math.floor(bat + 0.5), voltage: 40 + bat * 0.13,
+          current: null, range: bat * 0.55, trip: G.trip, ride_time: G.rideT,
+          gear: gearAt(t), locked: lockedAt(t)
+        });
+      }
+    }
+  }
+
+  function updateAnim(dt) {
+    stepTimers(dt);
+    // 平滑缓动（与 ui.lua uiTick 同系数）
+    G.spd += (G.spdT - G.spd) * (1 - Math.exp(-dt * 11));
+    G.pw += (G.pwT - G.pw) * (1 - Math.exp(-dt * 7));
+    G.bat += (G.batT - G.bat) * (1 - Math.exp(-dt * 3));
+    if (G.boot > 0) G.boot = Math.max(0, G.boot - dt * 1000);
+    if (G.gearFlash > 0) G.gearFlash = Math.max(0, G.gearFlash - dt);
+
+    var dv = G.spd - G.prevSpd; G.prevSpd = G.spd;
+    var acc = dt > 0 ? dv / dt : 0;
+    G.accel += (acc - G.accel) * (1 - Math.exp(-dt * 5));
+    G.boost = (G.accel > 2.5) || (G.pwT > 2000);
+
+    if (G.spd >= REDLINE && !G.locked) G.blinkT += dt; else G.blinkT = 0;
+
+    if (G.locked) G.scene = 'lock'; // 锁定状态下的场景由过场驱动
+
+    // 粒子模式：0 无 / 1 速度线 / 2 回收线
+    var regen = G.pw < -150;
+    G.fxMode = 0;
+    if (!G.stale && G.scene === 'dash' && G.boot <= 0) {
+      if (regen) G.fxMode = 2;
+      else if (G.spd > 1.5) G.fxMode = 1;
+    }
+    if (G.fxMode === 0 && G.parts.length === 0) G.fxAcc = 0;
+    stepParticles(dt, clamp(G.spd / 70, 0, 1));
+  }
+
+  function render() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = hex(C.bg);
+    ctx.fillRect(0, 0, W, H);
+
+    // 锁车层（在仪表之下）
+    if (G.scene === 'lock') drawLockScene(G.t);
+
+    // 仪表层
+    if (G.dashVis) drawDash(G.t);
+
+    // 顶栏（始终最上）
+    drawTopBar();
+  }
+
+  var lastTs = 0;
+  function loop(ts) {
+    if (!lastTs) lastTs = ts;
+    var dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (!G.paused) {
+      updateDemo(dt);
+      updateAnim(dt);
+    }
+    render();
+    hud();
+    requestAnimationFrame(loop);
+  }
+  var elPhase = document.getElementById('phase'), elClock = document.getElementById('clock');
+  function hud() {
+    elPhase.innerHTML = '<b>' + phaseAt(G.t) + '</b>';
+    elClock.textContent = G.t.toFixed(1) + 's / ' + CYCLE + 's';
+  }
+
+  /* ================= 控制条 ================= */
+  var bar = document.getElementById('phases');
+  function mkBtn(label, fn, key) {
+    var b = document.createElement('button');
+    b.textContent = label; b.type = 'button';
+    b.addEventListener('click', fn);
+    b._key = key;
+    bar.appendChild(b);
+    return b;
+  }
+  var jumpTimes = [0, 7, 18, 20.5, 25, 32, 36, 40, 44, 48, 52, 56, 66, 72];
+  var jumpNames = ['锁车', '起步', '巡航', '加速', '高速', '减速', '回收', 'A档', '待机', '再加速', '低电', '锁车', '解锁', '离线'];
+  for (var ji = 0; ji < jumpTimes.length; ji++) {
+    (function (tt) {
+      mkBtn(jumpNames[jumpTimes.indexOf(tt)], function () { jumpTo(tt); }, 'jump' + tt);
+    })(jumpTimes[ji]);
+  }
+  var sp = document.createElement('span'); sp.className = 'sp'; bar.appendChild(sp);
+  var btnPause = mkBtn('暂停', function () { G.paused = !G.paused; btnPause.classList.toggle('on', G.paused); btnPause.textContent = G.paused ? '继续' : '暂停'; });
+  for (var pi = 0; pi < PALETTES.length; pi++) {
+    (function (idx) {
+      var b = mkBtn(PALETTES[idx].name, function () {
+        G.palIdx = idx; setPalette(PALETTES[idx]);
+        Array.prototype.forEach.call(bar.querySelectorAll('button'), function (x) {
+          if (x._key && x._key.indexOf('pal') === 0) x.classList.remove('on');
+        });
+        b.classList.add('on');
+      }, 'pal' + idx);
+      if (idx === 0) b.classList.add('on');
+    })(pi);
+  }
+
+  function jumpTo(t) {
+    // 重置状态并跳到指定时间（模拟已处于稳态，再触发该阶段）
+    killTweens();
+    G.t = t; G.parts = []; G.fxAcc = 0; G.boot = 0; G.gearFlash = 0; G.blinkT = 0;
+    G.stale = false; G.staTxt = '在线'; G.staErr = false;
+    G.gearTxt = undefined; G.lockedKnown = false;
+    G.spdT = speedAt(t); G.spd = G.spdT; G.pwT = powerAt(t); G.pw = G.pwT;
+    var bat = batteryAt(t);
+    G.batT = bat; G.bat = bat; G.batValid = true;
+    G.trip = 12.3 + t * 0.02; G.rideT = 4980 + t; G.volt = 40 + bat * 0.13; G.rng = bat * 0.55;
+    G.lockedKnown = true; G.locked = lockedAt(t); G.gear = gearAt(t);
+    if (G.locked) { sceneSet('lock'); }
+    else { sceneSet('dash'); G.boot = 0; }
+    G.dashOpa = 255; G.carOpa = 255; G.lockOpa = 255;
+    if (offlineAt(t)) { G.stale = true; dashClear('离线, 自动重连中…'); G.staTxt = '断开, 自动重连'; }
+    G.sceneBusy = false;
+  }
+
+  setPalette(PALETTES[0]);
+  sceneSet('lock');
+  // 调试/截图参数: ?t=25&pause=1 直接定格到时间轴某一刻
+  (function () {
+    var q = {};
+    location.search.replace(/[?&]([^=&]+)=([^&]*)/g, function (_, k, v) { q[k] = decodeURIComponent(v); });
+    if (q.pal != null && PALETTES[+q.pal]) {
+      G.palIdx = +q.pal; setPalette(PALETTES[+q.pal]);
+    }
+    if (q.t != null) {
+      G.paused = true;
+      setTimeout(function () { jumpTo(parseFloat(q.t)); G.paused = (q.run !== '1'); }, 30);
+    }
+  })();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
