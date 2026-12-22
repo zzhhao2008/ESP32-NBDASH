@@ -500,9 +500,10 @@
             </select></label>
           <label class="field"><span>颜色数</span>
             <select id="bgColors">
-              <option value="128">128 色（推荐）</option>
-              <option value="64">64 色（更小）</option>
-              <option value="256">256 色（更好）</option>
+              <option value="0">原色（无损，推荐）</option>
+              <option value="256">256 色（压缩更小）</option>
+              <option value="128">128 色（更小）</option>
+              <option value="64">64 色（最小）</option>
             </select></label>
         </div>
         <div class="btnrow">
@@ -704,8 +705,58 @@ var NBCompose = (function () {
     return { transparent: hasTrans, palette: palette, map: map };
   }
 
+  /* 原色模式: 8-bit 真彩色 PNG(RGB / RGBA, 不经过调色板), 只做 deflate 压缩, 不会出现色带断层 */
+  function encodeTruecolor(imgData, opt) {
+    var d = imgData.data, w = imgData.width, h = imgData.height;
+    var useAlpha = opt.alpha !== false;
+    var bpp = useAlpha ? 4 : 3;
+    var rows = new Uint8Array((w * bpp + 1) * h);
+    var p = 0, hasTrans = false;
+    for (var y = 0; y < h; y++) {
+      rows[p++] = 0;
+      var rb = y * w * 4;
+      for (var x = 0; x < w; x++) {
+        var i = rb + x * 4;
+        rows[p++] = d[i]; rows[p++] = d[i + 1]; rows[p++] = d[i + 2];
+        if (useAlpha) {
+          var a = d[i + 3];
+          if (a < 128) hasTrans = true;
+          rows[p++] = a;
+        }
+      }
+    }
+    return zlibDeflate(rows).then(function (idat) {
+      var sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      function chunk(type, data) {
+        var out = new Uint8Array(12 + data.length);
+        var dv = new DataView(out.buffer);
+        dv.setUint32(0, data.length, false);
+        for (var c = 0; c < 4; c++) out[4 + c] = type.charCodeAt(c);
+        out.set(data, 8);
+        dv.setUint32(8 + data.length, crc32(out, 4, 8 + data.length), false);
+        return out;
+      }
+      var ihdr = new Uint8Array(13);
+      var dvh = new DataView(ihdr.buffer);
+      dvh.setUint32(0, w, false);
+      dvh.setUint32(4, h, false);
+      ihdr[8] = 8; /* bit depth */
+      ihdr[9] = useAlpha ? 6 : 2; /* color type: RGBA / RGB */
+      var parts = [sig, chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", new Uint8Array(0))];
+      var total = 0, n;
+      for (n = 0; n < parts.length; n++) total += parts[n].length;
+      var bytes = new Uint8Array(total), at = 0;
+      for (n = 0; n < parts.length; n++) { bytes.set(parts[n], at); at += parts[n].length; }
+      return {
+        bytes: bytes, width: w, height: h, colors: 0, truecolor: true,
+        transparent: useAlpha && hasTrans, rawSize: rows.length, compressed: idat.length
+      };
+    });
+  }
+
   function encodePNG(imgData, opt) {
     opt = opt || {};
+    if (opt.truecolor) return encodeTruecolor(imgData, opt);
     var d = imgData.data, w = imgData.width, h = imgData.height;
     var useAlpha = opt.alpha !== false;
     var maxColors = opt.maxColors || 128;
@@ -1572,7 +1623,8 @@ var NBCompose = (function () {
       if (!st.img) return;
       var dims = String(el.Size.value).split("x");
       var OW = parseInt(dims[0], 10), OH = parseInt(dims[1], 10);
-      var maxColors = parseInt(el.Colors.value, 10) || 128;
+      var maxColors = parseInt(el.Colors.value, 10);
+      if (isNaN(maxColors)) maxColors = 0;
       var out = document.createElement("canvas");
       out.width = OW; out.height = OH;
       var octx = out.getContext("2d");
@@ -1591,7 +1643,7 @@ var NBCompose = (function () {
       }
       el.Gen.disabled = true;
       el.Gen.textContent = "压缩中…";
-      NBCompose.encodePNG(imgData, { maxColors: maxColors, alpha: !cfg.opaque }).then(function (res) {
+      NBCompose.encodePNG(imgData, { maxColors: maxColors, truecolor: maxColors === 0, alpha: !cfg.opaque }).then(function (res) {
         st.bytes = res.bytes;
         var blob = new Blob([res.bytes], { type: "image/png" });
         if (st.url) URL.revokeObjectURL(st.url);
@@ -1599,8 +1651,9 @@ var NBCompose = (function () {
         el.OutImg.src = st.url;
         var kb = res.bytes.length / 1024;
         var warn = kb > 280 ? "<br>体积偏大，可能被设备拒绝，请减少颜色数或尺寸" : "";
+        var colorTxt = res.truecolor ? "原色（无损）" : (res.colors + " 色");
         el.OutMeta.innerHTML = "压缩后 <b>" + fmtSize(res.bytes.length) + "</b> · " +
-          OW + "×" + OH + " · " + res.colors + " 色" +
+          OW + "×" + OH + " · " + colorTxt +
           (res.transparent ? " · 含透明" : "") +
           "<br>原图 " + fmtSize(st.fileSize) + "（" + escHtml(st.fileName) + "）" + warn;
         el.Editor.hidden = true;
