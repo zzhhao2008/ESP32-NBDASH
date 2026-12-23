@@ -8,6 +8,7 @@
 |---|---|
 | `minitemplate/` | **最简 UI 示例模板（推荐从这里开始）**：完整保留配网 / 蓝牙配对 / OTA / 日志业务，`ui.lua` 只保留最小可读的“配置引导页 + 仪表盘”，重点演示 UI 如何与其他模块配合 |
 | `ntm/` | **NTM 主题（320×240 熔岩 C1 风格）**：梯形状态签、栅格底、JBM96 大字暗前导 0 扫描线车速、红框档位 + 四点旋转准星、斜切 24 段功率条、Boost 能量带/辉光胶囊；接口与 `minitemplate` 一致，含 `preview/` 浏览器预览与 97 项干跑测试 |
+| `multitheme/` | **多主题工程**：把 `ntm` / `speedui` / `uidesign` 集成为 `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua`，开机由 `ui.lua` 按 fskv `ui_theme` 写死 `require` 加载；手机配置页「主题」可热切换与一键预览（`thm_demo.lua` 虚拟遥测），详见 [`multitheme/readme.md`](./multitheme/readme.md) |
 | `speedui/` | 完整版「APEX 竞速舱」UI：200° 速度主弧、canvas 粒子、点火扫表、锁车车模、主题配色与自定义图片；含 `preview/` 浏览器预览与干跑测试 |
 | `uidesign/` | 旧版大环仪表 UI 设计与预览产物 |
 | `drv/smc/drv.lua` | SMC 板 LCD / 背光驱动（QLCD 320×240，SPI2，背光 GPIO13） |

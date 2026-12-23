@@ -1,0 +1,300 @@
+# nbdash / multitheme — 多主题切换示例
+
+基于 [LUATOS_NG](https://github.com/zzhhao2008/LUATOS_NG) 的九号车机仪表盘**多主题**工程：
+把现有的 `ntm` / `speedui` / `uidesign` 三套 UI 集成为可切换主题，手机配置页可**直接热切换**并**一键预览**，
+开机时 `ui.lua` 根据已保存配置，用**写死的 `require "thm_xxx"`** 加载对应主题模块。
+
+| 主题 | 主题 id | 源 UI | 模块文件 | 配色/图片 |
+|---|---|---|---|---|
+| **NTM**（熔岩 C1） | `ntm` | `../ntm/ui.lua` | `thm_ntm.lua` | 固定配色，不支持自定义配色/图片 |
+| **APEX**（竞速舱） | `apex` | `../speedui/ui.lua` | `thm_apex.lua` | 支持 `/theme` 配色与 `/upload` 图片 |
+| **默认**（uidesign） | `def`（默认主题） | `../uidesign/ui.lua` | `thm_def.lua` | 支持 `/theme` 配色与 `/upload` 图片 |
+
+## 文件构成
+
+| 文件 | 说明 |
+|---|---|
+| `main.lua` | 业务入口：BLE 凭证/事件/刷新循环，沿用 `minitemplate/main.lua`，`PROJECT="NBDASH_MULTITHEME"` |
+| `ui.lua` | **主题管理器**：开机读取 `fskv` 的 `ui_theme`，写死 `require` 加载主题模块；转发全部 UI 操作给当前实例；提供运行时热切换与一键预览 |
+| `thm_ntm.lua` | NTM 主题模块（`new()` 工厂创建独立实例 + `destroy()` 整体销毁） |
+| `thm_apex.lua` | APEX 主题模块（同上） |
+| `thm_def.lua` | 默认主题模块（uidesign，同上） |
+| `thm_demo.lua` | 共享虚拟遥测时间轴（34s 一轮），在线「一键预览」与离线 `previews/main.lua` 共用 |
+| `wlanfuc.lua` | AP + HTTP 配置服务：在原有接口上新增 `/themes`、`/setTheme`、`/previewTheme`，`/info` 附带当前主题与预览状态 |
+| `index.html` | 手机配置页：新增「主题」页签（主题卡片、应用主题、一键预览/停止、预览倒计时；NTM 下自动隐藏配色/图片设置） |
+| `previews/main.lua` | 离线演示入口：替换 `main.lua` 上电自动循环播放虚拟遥测（不连车/不配网），可用顶部 `THEME` 指定主题 |
+| `previews/_dryrun.py` | lupa + LVGL 桩干跑测试：启动/热切换/预览三主题全时间轴/HTTP 路由 |
+| `JBM96.bin` | NTM 车速数字字体（`thm_ntm.lua` 从 `/luadb/JBM96.bin` 加载，缺失回退 `opposans_m_22`） |
+| `JBM56.bin` / `car.png` / `lock.png` | APEX / 默认主题的车速字体、车模、小锁（`/luadb/...`） |
+
+## 鸟瞰：主题如何接入与切换
+
+```
+                  fskv "ui_theme"（保存的主题 id：ntm / apex / def）
+                              │
+开机 main.lua → require "drv" → fskv.init() → require "ui"
+                              │
+                    ui.lua 读取 ui_theme
+                              │
+       逐项写死 require（不接受动态路径/变量）:
+         if id == "ntm"  → require "thm_ntm"
+         if id == "apex" → require "thm_apex"
+         if id == "def"  → require "thm_def"
+                              │
+               mod.new() 创建实例（独立 root 容器）
+                              │
+     main / wlanfuc 调用 setSta / updateDash / dashShow / uiTick ...
+                              │
+                  ui.lua 转发给当前实例
+                              │
+    ┌─────────────────────────┴─────────────────────────┐
+    │ 手机 POST /setTheme?id=xxx                        │
+    │   → 保存 fskv → 新建目标主题实例 → 恢复页面/遥测缓存 │
+    │   → 销毁旧实例（obj_del(root)）→ 立即生效，无需重启  │
+    │                                                   │
+    │ 手机 POST /previewTheme?id=xxx&sec=34             │
+    │   → 临时 new() 一个预览实例（根容器在上层）         │
+    │   → uiTick 驱动 thm_demo 虚拟遥测演示               │
+    │   → 到时或停止 → destroy() 临时实例，原界面原样恢复  │
+    └───────────────────────────────────────────────────┘
+```
+
+- **持久化**：`fskv` key `ui_theme`，值为主题 id 字符串；写入失败会在接口提示，重启后回退默认主题。
+- **开机只加载选中的主题**：未选中的 `thm_*.lua` 不会被 `require`，节省 RAM；`ui.lua` 里的 `require "thm_xxx"` 必须保持字面量（不能拼变量或传路径）。
+- **运行时热切换**：旧实例 `destroy()` 会调用 LUATOS_NG 的 `lvgl.obj_del(root)` 释放控件树；主题内所有 `sys.taskInit` 补间和 `lv_anim` 回调都带 `alive` 守卫，销毁后自动空转退出。
+- **一键预览**：不改当前主题、不写 `ui_theme`；预览实例播放完（默认 34s）自动销毁恢复。
+
+## 手机配置页
+
+打开 `http://192.168.4.1/` → **主题** 页签：
+
+- 顶部「主题方案」列出 NTM / APEX / 默认 三张卡片：当前主题高亮，固定配色主题带标签；
+- **一键预览**：`POST /previewTheme?id=xxx&sec=34`，设备屏幕临时播放虚拟遥测演示，网页显示剩余秒数与当前演示阶段，可点「停止预览」；
+- **应用主题**：`POST /setTheme?id=xxx`，立即热切换并保存，网页自动刷新配色/图片卡片的可见性；
+- **个性化（配色方案 / 车辆图片 / 背景图片）**：仅当当前主题 `caps.colors` / `caps.images` 为 true 时显示（APEX 与默认主题）；NTM 固定配色时隐藏并显示提示。
+
+### 预览/演示时间轴（`thm_demo.lua`，34s 一轮）
+
+| 时间 | 场景 | 重点效果 |
+|---|---|---|
+| 0–3s | 锁车驻车 | P 档 / 锁车画面 / `PARK` |
+| 3–5s | 解锁待机 | APEX/默认的解锁过场，NTM 回 `READY` |
+| 5–12s | 加速 0→58 km/h | 驱动功率 0.9→2.6 kW |
+| 12–16s | 巡航 58 km/h | 稳定读数 |
+| 16–22s | 全油门 76 km/h | 约 4.2 kW：NTM Boost 能量带/辉光、APEX 紫红粒子光晕、默认主题高速红闪 |
+| 22–26s | 动能回收 | 负功率约 -1.2 kW，绿色功率条/回收线 |
+| 26–29s | 低电告警 | E 档 18%，红色电量/闪烁 |
+| 29–32s | 离线 | `dashClear("离线, 自动重连中…")` |
+| 32–34s | 恢复在线 | D 档起步 22 km/h |
+
+### HTTP 接口（`wlanfuc.lua`）
+
+| 方法与路径 | 说明 | 返回要点 |
+|---|---|---|
+| `GET /themes` | 主题列表 + 当前主题 + 预览状态 | `data = { current, preview, themes[...] }` |
+| `POST /setTheme?id=xxx` | 热切换并保存到 `fskv` | `{code, msg, data=themeState}`；未知主题/GET 拒绝 |
+| `POST /previewTheme?id=xxx&sec=N` | 启动/替换预览（`sec` 限制 5..120，默认 34） | `data.preview = {id,name,elapsed,total,left,phase}` |
+| `POST /previewTheme?id=stop` | 停止预览 | `data.preview = nil` |
+| `GET /info` | 原有接口，新增 `theme`、`preview` 字段 | — |
+| `GET/POST /theme`、`POST /upload` | 原有配色/图片接口；当前主题不支持时由 `ui.lua` 兜底拒绝并返回提示 | — |
+
+---
+
+## 如何加入一个新主题（重点）
+
+> 目标：新增 `thm_new.lua`，在主题面板出现「New」卡片，可热切换、可一键预览、开机可持久化。
+
+### 1. 新建 `thm_new.lua`：工厂 + 实例接口
+
+主题文件是一个普通 Lua 模块，**不要写全局函数/全局变量**（所有状态放进 `new()` 内，保证可多实例并存：当前主题 + 预览实例）。最小骨架：
+
+```lua
+local F = {
+    z12 = lvgl.font_get("opposans_m_12"),
+    z16 = lvgl.font_get("opposans_m_16"),
+    z22 = lvgl.font_get("opposans_m_22"),
+}
+F.spd = lvgl.font_load("/luadb/JBM56.bin") or F.z22
+
+local M = {
+    id = "new",                 -- 唯一 id（fskv/HTTP 用）
+    name = "New",               -- 显示名
+    desc = "一句话简介",
+    order = 4,
+    caps = { colors = true, images = true }, -- 是否支持 /theme 配色、/upload 图片
+}
+
+function M.new(opts)
+    -- 1) 本实例独立根容器：所有控件必须挂在 root 下，不要直接挂 lvgl.scr_act()
+    local root = lvgl.cont_create(lvgl.scr_act(), nil)
+    lvgl.obj_set_size(root, 320, 240)
+    lvgl.obj_set_pos(root, 0, 0)
+    lvgl.obj_set_style_local_pad_all(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_radius(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_border_width(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_bg_color(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(0x0b1015))
+    lvgl.obj_set_style_local_bg_opa(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+
+    local alive = true           -- 销毁守卫：动画/补间任务恢复后先判断
+    local ui = { root = root }   -- 本实例控件表
+    local g = { on = false, cfgOn = false, stale = true } -- 本实例运行状态
+
+    local function alignTL(o, x, y)
+        lvgl.obj_align(o, ui.dash, lvgl.ALIGN_IN_TOP_LEFT, x, y)
+    end
+
+    -- 2) 建界面：仪表放在 root 下；配置页也放 root 下（lazy 创建亦可）
+    local function buildUI()
+        local dash = lvgl.cont_create(root, nil)
+        -- ... 创建 label / box / arc / canvas，坐标 320x240 ...
+        ui.dash = dash
+        lvgl.obj_set_hidden(dash, true)
+    end
+    buildUI()
+
+    -- 3) 实现实例方法（通过 inst.xxx 暴露给 ui.lua）
+    local function setSta(txt, color)
+        -- 顶栏状态文字/状态点；不访问 nbdash / fskv / wlan
+    end
+    local function setCfgSta(txt, color) end
+    local function refreshCfg() end
+    local function configShow(on) g.cfgOn = on and true or false end
+    local function cfgVisible() return g.cfgOn end
+    local function dashShow(on) g.on = on and true or false end
+    local function dashVisible() return g.on end
+    local function updateDash(info) end
+    local function dashClear(msg, color) end
+    local function uiTick(dt) end
+    -- 可选：uiImageInfo/Path/Save/Reset、uiThemeGet/Apply/Reset、carFx
+
+    local inst
+    inst = {
+        id = M.id, name = M.name, root = root, alive = true,
+        setSta = setSta, setCfgSta = setCfgSta, refreshCfg = refreshCfg,
+        configShow = configShow, cfgVisible = cfgVisible,
+        dashShow = dashShow, dashVisible = dashVisible,
+        updateDash = updateDash, dashClear = dashClear, uiTick = uiTick,
+        destroy = function()
+            if not alive then return end
+            alive = false
+            inst.alive = false
+            if lvgl and lvgl.obj_del then pcall(lvgl.obj_del, root) end
+        end,
+    }
+    return inst
+end
+
+return M
+```
+
+#### 实例接口契约
+
+| 方法 | 说明 |
+|---|---|
+| `setSta(txt[, color])` | 顶栏状态文字 + 状态点颜色；`color` 为 nil 时自行给默认样式（如「在线」绿、其余灰/琥珀闪烁由 `uiTick` 处理） |
+| `setCfgSta(txt[, color])` | 首次配置引导页状态行；注意若页面未创建，最好缓存后回填（`ui.lua` 热切换时也会先 `configShow(true)` 再回放） |
+| `refreshCfg()` | 从全局 `AP_SSID` / `AP_PASS` 刷新引导页文字与二维码（不直接调 wlan） |
+| `configShow(on)` / `cfgVisible()` | 配置页显隐查询；`configShow(true)` 时隐藏仪表盘（主题内部互斥） |
+| `dashShow(on)` / `dashVisible()` | 仪表显隐查询；显示时隐藏配置页并立即 `uiTick(0)` 渲染一帧 |
+| `updateDash(info)` | 接收 `nbdash.info()` 裁剪快照，只记录目标值/读数，缓动重绘放在 `uiTick`；字段：`speed, power, battery, voltage, current?, gear, locked, range, trip, trip_time`（缺失为 nil） |
+| `dashClear(msg[, color])` | 断链/超时：清空读数、保留骨架并显示提示（建议同时重置缓存/场景状态） |
+| `uiTick(dt)` | main 循环每 30ms 调用一次；`dt` 秒；不可见/离线快速返回，只对变化项调 LVGL |
+| `destroy()` | **必须实现**：置 `alive=false`，停止/忽略动画回调，`lvgl.obj_del(root)`；若创建了 `lv_anim` 模板可 `lvgl.anim_free(tpl)` |
+| 可选 `uiImageInfo/Path/Save/Reset` | 支持 `/img`、`/upload` 时实现；不实现则 `ui.lua` 兜底返回 `false, "当前主题不支持自定义图片"` |
+| 可选 `uiThemeGet/Apply/Reset` | 支持 `/theme` 时实现；`uiThemeGet()` 返回 6 位 hex 字段表（`main.errColor()` 读 `red`）；不实现则 `ui.lua` 返回固定配色提示 |
+| 可选 `carFx(kind)` | 主题特有锁车/解锁场景接口（APEX/默认保留，供外部扩展调用） |
+
+#### 动画 / 异步任务清理约定（热切换与预览必需）
+
+主题可能在动画播放中途被销毁（切换或预览结束），所有异步回调都要有 `alive` 守卫：
+
+```lua
+-- 补间任务
+sys.taskInit(function()
+    sys.wait(300)
+    if not alive then return end
+    -- 操作控件...
+end)
+
+-- lv_anim 回调
+lvgl.anim_set_exec_cb(tpl, function(_, v)
+    if not alive then return end
+    -- 操作控件...
+end)
+```
+
+现有三个主题已是这种写法（`thm_*.lua` 顶部 `M.new` 内 `alive/animList` + `destroy`）。
+
+### 2. 在 `ui.lua` 注册元数据 + 写死 `require` 分支
+
+1) `THEME_META` 增加一项，并把 id 加进 `THEME_ORDER`（可选改 `DEFAULT_THEME`）：
+
+```lua
+local THEME_ORDER = { "ntm", "apex", "def", "new" }
+local THEME_META = {
+    -- ... 已有主题 ...
+    new = {
+        id = "new", name = "New", order = 4,
+        desc = "一句话简介",
+        colors = true, images = true,
+    },
+}
+```
+
+2) 在 `requireTheme(id)` 中按**完全相同格式**添加写死分支（不要 `require(id .. ".lua")` 或传路径）：
+
+```lua
+    elseif id == "new" then
+        local ok, m = pcall(function() return require "thm_new" end)
+        if ok and type(m) == "table" then return m end
+        log.error("nbdash", "加载主题 thm_new 失败", tostring(m))
+        return nil
+```
+
+> 为什么强调写死：LuatOS 打包脚本/固件从 `/luadb` 按模块名字面量加载，动态路径既无法被静态收集也容易在真机找不到文件；三个分支在开机时也只会加载选中的那一个。
+
+### 3. 打包
+
+将 `ui.lua`、`wlanfuc.lua`、`index.html`、`thm_demo.lua`、**选中的 `thm_*.lua`**（新主题要连 `thm_new.lua` 一起）、新增主题用到的字体/图片放到 `/luadb` 根目录（文件名与 `require` 名称一致）；`drv.lua` 按板卡从 `../drv/smc/drv.lua` 或 `../drv/smct/drv.lua` 复制。固件需包含 `nbdash`、`qlcd`、`lvgl`（含 `lvgl.obj_del` / `lvgl.anim_free`，LUATOS_NG 已提供）、`httpsrv`、`fskv`。
+
+若新主题不需要 `thm_demo.lua` 的通用演示字段，仍建议保持 `updateDash` 对上述字段的兼容，这样一键预览与离线演示无需额外改动即可工作；确实需要专属演示时，修改 `thm_demo.lua` 的 `snap/phase` 即可。
+
+### 4. 自测
+
+在 `previews/_dryrun.py` 的测试用例中加一段（或新增用例）：`require "ui"` → `uiThemeSelect("new")` → 喂 `updateDash` / 跑 `uiTick` → `uiThemePreview("new")` 跑完整 34s 自动结束。运行：
+
+```sh
+cd nbdash/multitheme
+python previews/_dryrun.py          # 需要 python3 + pip install lupa
+```
+
+当前离线预览：
+
+```sh
+# 直接看界面（不连车/不配网）：把 previews/main.lua 复制覆盖 main.lua，
+# 顶部 THEME 改成 "ntm" / "apex" / "def"，打包上电即循环播放。
+# 浏览器预览手机配置页：任意静态服务器打开 index.html 即可看主题卡片 UI（接口需真机 AP）。
+```
+
+## 当前三主题的差异备忘
+
+| 项目 | NTM（`thm_ntm.lua`） | APEX（`thm_apex.lua`） | 默认（`thm_def.lua`） |
+|---|---|---|---|
+| 视觉 | 近黑栅格 + 梯形签 + Boost 能量带/辉光 | 200° 速度主弧 + 粒子速度线 + 点火扫表 | 大环速度表 + 右侧磁贴 + 车模锁车动画 |
+| 字体 | `JBM96.bin`（车速）+ `opposans_m_12/16/22` | `JBM56.bin`（车速）+ `opposans_m_*` | `JBM56.bin` + `opposans_m_*` |
+| 图片 | 无 | `car.png` / `lock.png` + 自定义上传 | 同 APEX |
+| 配色 | 固定 | `/ui_theme.json` 持久化 | `/ui_theme.json` 持久化 |
+| 锁车/解锁 | 仅状态显示（无车模动画） | 车模滑入/锁车环淡入 | 小锁+车模场景 |
+| 粒子/画布 | 无（仅基础块） | 有（canvas 速度线） | 有（canvas 粒子） |
+
+- 三套主题均只做显示：不访问 `nbdash` / `fskv` / `wlan`；配置页/仪表盘互斥由主题内部实现，整体页面状态由 `ui.lua` 缓存并在热切换时重放。
+- 运行期只读车辆状态（底层 `nbdash` 只发 `0x01` 读寄存器），本工程不写任何控车指令。
+
+## 已知边界
+
+- 尚未在真实 320×240 QLCD / 实车完成上板目视验证；`previews/_dryrun.py` 用 lupa + LVGL 桩验证 Lua 逻辑、参数与路由，不能替代真机验证。
+- `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua` 由原 `ui.lua` 机械改造为实例工厂，内部渲染逻辑与原工程一致；如原主题有问题需回到对应目录同步修复。
+- 多次「一键预览」会反复 `new()/destroy()` 主题实例，产生少量 Lua GC 垃圾（`zbuff`/闭包），由 LuatOS GC 回收；`lv_anim` 模板已在 `destroy()` 中 `anim_free`，运行中的动画副本靠 `alive` 守卫空转结束。若长期频繁预览担心内存碎片，建议在预览次数较多后重启或按需 `collectgarbage()`。
+- `require` 的字面量分支是硬约束：**新增/删除主题必须同步修改 `ui.lua` 的 `requireTheme()`，不能改为传文件路径**。
+- 主题热切换只在 `main.lua` 已启动的界面生命周期内安全；若运行中收到异常事件导致页面状态与 `ui.lua` 缓存不一致，可在手机「主题」页重新点一次「应用主题」重建目标主题。
+- 手机配置页的「个性化」配色预览面板沿用 APEX 旧版造型示意，仅作配色参考，不代表当前主题实际版式。
