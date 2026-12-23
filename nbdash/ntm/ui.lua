@@ -5,9 +5,9 @@
 --   · 近黑底 + 8 条纵向栅格; Boost 时上下 8 段红色能量带、栅格转橙红
 --   · 顶栏: 左状态点+文字 / 中橙色梯形 READY·PARK·OFFLINE 签 / 右电压
 --   · 左列: BATTERY 大数字 + 10 段琥珀电量条 + RANGE
---   · 中轴: 3 位固定格 JBM56 车速(前导 0 暗显 + 扫描线) / KM/H
+--   · 中轴: 3 位固定格 JBM96 车速(前导 0 暗显 + 扫描线) / KM/H
 --           下方辉光胶囊与斜切 24 段功率条 / 峰值 / 当前 kW
---   · 右列: 方框档位字符 + 四段旋转准星 + 中文模式名
+--   · 右列: 方框档位字符 + 四点旋转准星 + 中文模式名
 --   · 右下: ODO 风格单次里程(前导 0 暗显, 用 info.trip)
 --
 -- 档位映射(nbdash.info().gear, 锁车优先 P):
@@ -55,7 +55,8 @@ local F = {
     z16 = lvgl.font_get("opposans_m_16"),
     z22 = lvgl.font_get("opposans_m_22")
 }
-F.spd = lvgl.font_load("/luadb/JBM56.bin") or F.z22
+-- 速度字体: JBM96(96px 等宽, 每字符前进 58px); 未打包时退回 22px 防止崩溃
+F.spd = lvgl.font_load("/luadb/JBM96.bin") or F.z22
 
 ------------------------------------------------------------
 -- 布局常量(320x240; 与 preview/preview.html 同一套坐标)
@@ -76,15 +77,15 @@ local BAND_N, BAND_H, BAND_TY, BAND_BY = 8, 5, 20, 196
 -- 左列: 电量 / 续航
 local BAT_LABEL_Y, BAT_NUM_Y = 32, 45
 local BAT_SEG_X, BAT_SEG_Y = 12, 82
-local BAT_SEG_N, BAT_SEG_W, BAT_SEG_H, BAT_SEG_GAP = 10, 6, 6, 2
+local BAT_SEG_N, BAT_SEG_W, BAT_SEG_H, BAT_SEG_GAP = 10, 5, 6, 1 -- 总宽 10*5+9*1=59, 避免被 96px 前导 0 压住
 local RANGE_LABEL_Y, RANGE_VAL_Y = 95, 107
 
 -- 中轴: 车速 / 单位 / 提示 / 辉光
-local SPD_CELL, SPD_START_X, SPD_Y = 34, 109, 70
+local SPD_CELL, SPD_START_X, SPD_Y = 58, 73, 50
 local SPD_W = SPD_CELL * 3
-local UNIT_X, UNIT_Y = 209, 128
+local UNIT_X, UNIT_Y = 214, 139
 local HINT_Y = 43
-local GLOW_CX, GLOW_CY = 160, 131
+local GLOW_CX, GLOW_CY = 160, 139
 local GLOW = {
     { w = 160, h = 22, a = 0.10 },
     { w = 146, h = 20, a = 0.19 },
@@ -94,21 +95,20 @@ local GLOW = {
     { w = 80,  h = 10, a = 1.00 }
 }
 
--- 右列: 档位方框 + 旋转准星
-local GEAR_X, GEAR_Y, GEAR_W, GEAR_H = 240, 52, 46, 40
-local GEAR_LABEL_CX, GEAR_LABEL_Y = 263, 95
-local RET_CX, RET_CY, RET_R, RET_ARC = 285, 54, 17, 56
-local RET_SIZE = RET_R * 2
-local RET_X, RET_Y = RET_CX - RET_R, RET_CY - RET_R
+-- 右列: 档位方框 + 旋转准星(4 个普通圆角小点, 不用 arc, 真机稳定)
+local GEAR_X, GEAR_Y, GEAR_W, GEAR_H = 256, 48, 46, 40
+local GEAR_LABEL_CX, GEAR_LABEL_Y = 279, 93
+local RET_CX, RET_CY, RET_R = 302, 48, 16
+local RET_DOT = 3
 local GEAR_FLASH = 0.28
 
 -- 底部: 斜切 24 段功率条 / 峰值 / 功率 / 里程
-local PB_X0, PB_Y = 76, 154
+local PB_X0, PB_Y = 76, 162
 local PB_N, PB_ADV, PB_W, PB_SLANT = 24, 7, 5, 2
 local PB_SLICE_H = 4
-local PEAK_X, PEAK_Y = 76, 174
-local PWR_RIGHT, PWR_Y = 238, 165
-local KW_X, KW_Y = 242, 180
+local PEAK_X, PEAK_Y = 76, 180
+local PWR_RIGHT, PWR_Y = 238, 172
+local KW_X, KW_Y = 242, 186
 local ODO_Y, ODO_KM_RIGHT, ODO_VAL_RIGHT = 221, 313, 297
 
 -- 顶栏
@@ -173,10 +173,6 @@ local function setFont(o, f)
     lvgl.obj_set_style_local_text_font(o, lvgl.LABEL_PART_MAIN, lvgl.STATE_DEFAULT, f)
 end
 
-local function setArcColor(a, c)
-    lvgl.obj_set_style_local_line_color(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(c))
-end
-
 -- 圆角纯色块(无边框/无内边距)
 local function mkBox(parent, x, y, w, h, r, c)
     local o = lvgl.obj_create(parent, nil)
@@ -215,21 +211,11 @@ local function alignTR(o, rx, y)
     lvgl.obj_align(o, ui.dash, lvgl.ALIGN_IN_TOP_RIGHT, rx - W, y)
 end
 
--- 准星分段弧: 背景透明, 指示弧(0~100)着色
-local function mkRetArc(parent, x, y, size, w, a0, a1, c)
-    local a = lvgl.arc_create(parent, nil)
-    lvgl.obj_set_size(a, size, size)
-    lvgl.obj_set_pos(a, x, y)
-    lvgl.arc_set_bg_angles(a, a0, a1)
-    lvgl.arc_set_range(a, 0, 100)
-    lvgl.arc_set_value(a, 100)
-    lvgl.obj_set_style_local_bg_opa(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
-    lvgl.obj_set_style_local_border_width(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, 0)
-    lvgl.obj_set_style_local_line_width(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, w)
-    lvgl.obj_set_style_local_line_width(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, w)
-    lvgl.obj_set_style_local_line_color(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(c))
-    lvgl.obj_set_style_local_line_rounded(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, true)
-    return a
+-- 准星小点位置: 以档位框右上角为圆心, rot 为当前旋转角(度)
+local function retPos(rot)
+    local a = math.rad(rot)
+    return math.floor(RET_CX + RET_R * math.cos(a) - RET_DOT / 2 + 0.5),
+           math.floor(RET_CY + RET_R * math.sin(a) - RET_DOT / 2 + 0.5)
 end
 
 ------------------------------------------------------------
@@ -585,11 +571,8 @@ local function renderGear()
     end
     putColor(ui.gearMode, "gearModeCol", mcol)
 
-    if cache.retCol ~= col then
-        for i = 1, 4 do
-            setArcColor(ui.ret[i], col)
-        end
-        cache.retCol = col
+    for i = 1, 4 do
+        putBg(ui.ret[i], "ret" .. i, col)
     end
 end
 
@@ -751,11 +734,8 @@ local function tickReticle(dt)
     g.retQ = q
     local rot = q * 2
     for i = 1, 4 do
-        local s = (rot + (i - 1) * 90) % 360
-        local e = (s + RET_ARC) % 360
-        local a = ui.ret[i]
-        lvgl.arc_set_bg_angles(a, math.floor(s), math.floor(e))
-        lvgl.arc_set_value(a, 100)
+        local x, y = retPos(rot + (i - 1) * 90)
+        lvgl.obj_set_pos(ui.ret[i], x, y)
     end
 end
 
@@ -1111,7 +1091,7 @@ function buildUI()
     -- ④ 中轴: 3 位速度(暗前导 0 + 实色数字) + 扫描线遮罩 + KM/H
     ui.spdGhost = mkLabel(dash, "", F.spd, C.ghost, lvgl.ALIGN_IN_TOP_LEFT, SPD_START_X, SPD_Y)
     ui.spdAct = mkLabel(dash, "-", F.spd, C.dim, lvgl.ALIGN_IN_TOP_LEFT, SPD_START_X + SPD_CELL * 2, SPD_Y)
-    for yy = SPD_Y + 5, SPD_Y + 52, 3 do
+    for yy = SPD_Y + 18, SPD_Y + 84, 3 do
         mkBox(dash, SPD_START_X, yy, SPD_W, 1, 0, C.bg)
     end
     ui.unit = mkLabel(dash, "KM/H", F.z12, C.dim, lvgl.ALIGN_IN_TOP_LEFT, UNIT_X, UNIT_Y)
@@ -1120,14 +1100,13 @@ function buildUI()
     ui.hint = mkLabel(dash, "", F.z12, C_AMBER, lvgl.ALIGN_IN_TOP_MID, 0, HINT_Y)
     lvgl.obj_set_hidden(ui.hint, true)
 
-    -- ⑤ 右列: 档位方框(1px 边 = 外块 + 内底) + 4 段旋转准星 + 模式名
+    -- ⑤ 右列: 档位方框(1px 边 = 外块 + 内底) + 4 点旋转准星 + 模式名
     ui.gbEdge = mkBox(dash, GEAR_X, GEAR_Y, GEAR_W, GEAR_H, 0, C.dim)
     ui.gbFill = mkBox(dash, GEAR_X + 1, GEAR_Y + 1, GEAR_W - 2, GEAR_H - 2, 0, C.bg)
     ui.ret = {}
     for i = 1, 4 do
-        local s = (i - 1) * 90
-        local e = (s + RET_ARC) % 360
-        ui.ret[i] = mkRetArc(dash, RET_X, RET_Y, RET_SIZE, 2, math.floor(s), math.floor(e), C.dim)
+        local x, y = retPos((i - 1) * 90)
+        ui.ret[i] = mkBox(dash, x, y, RET_DOT, RET_DOT, 1, C.dim)
     end
     ui.gear = mkLabel(dash, "-", F.z22, C.dim, nil)
     lvgl.obj_align(ui.gear, ui.gbFill, lvgl.ALIGN_CENTER, 0, 0)

@@ -349,6 +349,8 @@ ok(#objs >= 150, "控件数量 " .. #objs .. " (>=150)")
 ok(ui.dash.hidden == true and dashVisible() == false and cfgVisible() == false, "初始仅建仪表盘且隐藏")
 ok(ui.spdGhost.text == "00" and ui.spdAct.text == "-" and ui.spdGhost.hidden == false, "初始速度占位 00-")
 ok(ui.badgeTxt.text == "OFFLINE" and ui.hint.text == "等待数据" and ui.hint.hidden == false, "初始 OFFLINE / 等待数据")
+ok(ui.spdGhost.font and ui.spdGhost.font.path == "/luadb/JBM96.bin", "车速使用 JBM96 大字号")
+ok(ui.spdGhost.align and ui.spdGhost.align.dx == 73 and ui.gbEdge.x == 256 and ui.pbar[1][1].y == 170, "布局: 大字速度 x=73 / 档位 x=256 / 功率条 y=162")
 ok(ui.batBig.text == "--" and ui.rangeVal.text == "--" and ui.pwrNum.text == "--" and ui.odoVal.text == "--", "初始读数占位 --")
 ok(ui.glow[1].hidden == true and ui.glow[6].hidden == true, "辉光胶囊初始隐藏")
 ok(uiThemeGet().red == "ff2a1a" and uiThemeGet().accent == "ff5f1f", "uiThemeGet 暴露 NTM 红色/橙色")
@@ -382,13 +384,16 @@ updateDash(info({ gear = 0, speed = 12, power = 300, battery = 77, range = 42 })
 stepFrame(12)
 ok(ui.gear.text == "A" and ui.gearMode.text == "助力推行" and colIs(ui.gear.textColor, 0x5cff7a),
     "挡位 0 → A 助力推行 绿色")
-ok(colIs(ui.gbEdge.bg, 0x5cff7a) and colIs(ui.ret[1].lineColor, 0x5cff7a), "A 档边框/准星同色")
+ok(colIs(ui.gbEdge.bg, 0x5cff7a) and colIs(ui.ret[1].bg, 0x5cff7a), "A 档边框/准星同色")
+ok(ui.ret[1].w == 3 and ui.ret[1].h == 3 and ui.ret[1].radius == 1, "准星为 3px 普通圆角点(非 arc)")
 ok(ui.badgeTxt.text == "READY" and colIs(ui.badge[1].bg, 0xff5f1f) and ui.glow[1].hidden == true, "READY 橙签 / 普通模式无辉光")
-local seenA = { false, false, false, false }
+local rx0, ry0 = ui.ret[1].x, ui.ret[1].y
+local retMoved = false
 for i = 1, 16 do
     stepFrame(1)
-    if ui.ret[1].arcBgA ~= nil then seenA[#seenA + 1] = true end
+    if ui.ret[1].x ~= rx0 or ui.ret[1].y ~= ry0 then retMoved = true end
 end
+ok(retMoved, "准星小点随车速旋转(位置变化)")
 -- E
 updateDash(info({ gear = 1, speed = 24, power = 560, battery = 75, range = 41 }))
 stepFrame(12)
@@ -510,10 +515,13 @@ ok(ui.spdGhost.text == "00" and ui.spdAct.text == "-" and colIs(ui.spdAct.textCo
 ok(ui.batBig.text == "--" and ui.rangeVal.text == "--" and ui.gear.text == "-" and ui.gearMode.text == "--", "离线清空左列与档位")
 ok(ui.pwrNum.text == "--" and ui.peak.text == "峰值 -- kW" and pbarLitCount() == 0 and ui.odoVal.text == "--", "离线清空功率/峰值/里程")
 ok(ui.glow[1].hidden == true and ui.glow[6].hidden == true and ui.hint.hidden == false, "离线隐藏辉光, 保留提示")
-local retSeen = {}
-local prev = ui.ret[1].arcBgA
-for i = 1, 20 do stepFrame(1); retSeen[ui.ret[1].arcBgA] = true end
-ok(ui.ret[1].arcBgA ~= nil and ui.ret[1].arcBgB ~= nil, "准星弧角度有效")
+local rxo, ryo = ui.ret[1].x, ui.ret[1].y
+local retSeenMove = false
+for i = 1, 20 do
+    stepFrame(1)
+    if ui.ret[1].x ~= rxo or ui.ret[1].y ~= ryo then retSeenMove = true end
+end
+ok(retSeenMove and ui.ret[1].bg ~= nil, "离线时准星仍旋转且已着色")
 -- offline tick does not error and keeps values cleared
 stepFrame(20)
 ok(ui.spdAct.text == "-" and ui.batBig.text == "--", "离线持续帧不闪回旧数据")

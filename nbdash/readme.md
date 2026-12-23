@@ -7,7 +7,7 @@
 | 目录 / 文件 | 说明 |
 |---|---|
 | `minitemplate/` | **最简 UI 示例模板（推荐从这里开始）**：完整保留配网 / 蓝牙配对 / OTA / 日志业务，`ui.lua` 只保留最小可读的“配置引导页 + 仪表盘”，重点演示 UI 如何与其他模块配合 |
-| `ntm/` | **NTM 主题（320×240 熔岩 C1 风格）**：梯形状态签、栅格底、暗前导 0 扫描线车速、红框档位 + 旋转准星、斜切 24 段功率条、Boost 能量带/辉光胶囊；接口与 `minitemplate` 一致，含 `preview/` 浏览器预览与 93 项干跑测试 |
+| `ntm/` | **NTM 主题（320×240 熔岩 C1 风格）**：梯形状态签、栅格底、JBM96 大字暗前导 0 扫描线车速、红框档位 + 四点旋转准星、斜切 24 段功率条、Boost 能量带/辉光胶囊；接口与 `minitemplate` 一致，含 `preview/` 浏览器预览与 97 项干跑测试 |
 | `speedui/` | 完整版「APEX 竞速舱」UI：200° 速度主弧、canvas 粒子、点火扫表、锁车车模、主题配色与自定义图片；含 `preview/` 浏览器预览与干跑测试 |
 | `uidesign/` | 旧版大环仪表 UI 设计与预览产物 |
 | `drv/smc/drv.lua` | SMC 板 LCD / 背光驱动（QLCD 320×240，SPI2，背光 GPIO13） |
@@ -196,10 +196,10 @@ disconnected: setStatus("断开, 自动重连") + dashClear("离线, 自动重�
 - **背景**：`#06070a` 近黑底 + 8 条 1px 纵向栅格；Boost 时上下各 8 段纯色块叠出能量带（`#661b12`→`#0d090b`）、栅格染橙红，底部 3px 亮线。
 - **顶栏**：左状态点 + 状态文字（`setSta`）；中 9 行纯色块叠成的梯形签 `READY`（橙）/ `PARK`（琥珀）/ `OFFLINE`（红）；右电压。
 - **左列**：`BATTERY` 22px 数字 + `%`、10 段琥珀电量条（`floor(电量/10)` 格亮）、`RANGE` 取整 km。
-- **中轴**：`JBM56` 三位固定格车速，前导 0 暗显（`#262729`），有效位 `#f4f4f2`，上覆 1px 扫描线；下方 `KM/H`。Boost 时数字下方出现 6 层同心圆角辉光胶囊与 `BOOST ACTIVE`。
-- **右列**：46×40 红/绿/蓝/琥珀方框档位字符 + 4 段 56° 旋转准星（车速越快转越快）+ 中文模式名；换档时边框/文字闪白 0.28s。
-- **底部**：24 段斜切功率条（每段 3 片错位 2px）；左下峰值、右下当前 kW；右下角 ODO 风格里程；回收时数字与功率条转绿。
-- **全部动效只用 LVGL 基础对象**（矩形、label、arc 的 `bg_color`/`bg_opa`/`opa_scale`），不依赖 canvas、渐变样式或图片；`preview/preview.html` 使用同一套坐标与配色，可点击阶段定格查看。
+- **中轴**：`JBM96`（96px，格宽 58）三位固定格车速，起点 x=73，前导 0 暗显（`#262729`），有效位 `#f4f4f2`，上覆 1px 扫描线；右下 `KM/H`。Boost 时数字下方出现 6 层同心圆角辉光胶囊与 `BOOST ACTIVE`。
+- **右列**：46×40 红/绿/蓝/琥珀方框档位字符（x=256, y=48，右移贴边）+ 4 个 3px 旋转小点准星（绕框右上角，车速越快转越快，普通圆角块而非 arc）+ 中文模式名；换档时边框/文字闪白 0.28s。
+- **底部**：24 段斜切功率条（每段 3 片错位 2px，整体下移至 y=162）；左下峰值（y=180）、右下当前 kW（y=172）；右下角 ODO 风格里程；回收时数字与功率条转绿。
+- **全部动效只用 LVGL 基础对象**（矩形、label 的 `bg_color`/`bg_opa`/`opa_scale`，不使用 arc），不依赖 canvas、渐变样式或图片；`preview/preview.html` 使用同一套坐标与配色，可点击阶段定格查看。
 - **固定配色无 `/theme`**：`ntm/index.html` 移除了不可用的「个性化」页签，其余配网/扫描/OTA/日志页沿用模板。
 
 ### 档位与数值
@@ -234,9 +234,10 @@ python -m http.server 8000 --bind 127.0.0.1
 # http://127.0.0.1:8000/ntm/preview/preview.html?t=41
 ```
 
-- `preview/_dryrun.py`：本机运行 `ALL PASS: 93 项断言`，并完成 `preview/main.lua` 两轮 84s 回放（`log.error`/`log.warn` 均为 0）。
+- `preview/_dryrun.py`：本机运行 `ALL PASS: 97 项断言`，并完成 `preview/main.lua` 两轮 84s 回放（`log.error`/`log.warn` 均为 0）。
 - `preview/main.lua` 可与 `preview/preview.html` 同步回放：P 驻车 → A 助力 → E 节能 → D 通勤 → S 运动 → X Boost → S 高速 → D 回收 → E 低电 → 离线 → 恢复。
-- 尚未在真实 320×240 QLCD / 实车上目视验证；预览图由无头 Edge 导出，字体用 Bahnschrift/微软雅黑近似真机 `opposans_m_*` 与 `JBM56`。
+- 真机首版演示停在 t=0 已修复：准星弃用 arc、改为 4 个普通圆角点，`preview/main.lua` 增加 300ms+120ms 启动缓冲。
+- 尚未在真实 320×240 QLCD / 实车上完成修改后的二次目视验证；预览图由无头 Edge 导出，字体用 Bahnschrift/微软雅黑近似真机 `opposans_m_*` 与 `JBM96`。
 
 ---
 

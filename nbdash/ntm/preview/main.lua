@@ -183,11 +183,15 @@ end
 -- 演示主循环: 30ms 一帧驱动动效, 每 5 帧喂一次虚拟遥测
 ------------------------------------------------------------
 sys.taskInit(function()
+    -- 等 LCD / LVGL 启动稳定后再绘制(与其他演示固件一致), 避免首帧卡死
+    sys.wait(300)
+    setSta("在线")
+    dashShow(false)
+    sys.wait(120)
     local info0 = DEMO_SNAP(0)
     if info0 then
         updateDash(info0)
     end
-    setSta("在线")
     dashShow(true)
     log.info("nbdash-ntm-demo", "NTM 仪表盘演示模式启动, 一轮 " .. CYCLE .. "s")
 

@@ -17,10 +17,10 @@
 | `main.lua` | 业务入口：BLE 事件 / 凭证 / 30ms 刷新循环，沿用 `minitemplate/main.lua`，仅改 `PROJECT` 为 `NBDASH_NTM` |
 | `wlanfuc.lua` | AP + HTTP 配置服务，沿用 `minitemplate/wlanfuc.lua` |
 | `index.html` | 手机配置页，沿用 `minitemplate/index.html`；已去掉不可用的「个性化」页签 |
-| `JBM56.bin` | 车速数字字体，`ui.lua` 从 `/luadb/JBM56.bin` 加载，缺失时回退 `opposans_m_22` |
+| `JBM96.bin` | 车速数字字体（96px，每字符前进 58px），`ui.lua` 从 `/luadb/JBM96.bin` 加载，缺失时回退 `opposans_m_22`；打包时不要漏掉 |
 | `preview/main.lua` | 离线演示入口：不连车、不配网，84s 时间轴驱动 `ui.lua` |
 | `preview/preview.html` | 同时间轴浏览器预览（320×240 逻辑坐标，2× 显示，可点阶段暂停查看） |
-| `preview/_dryrun.py` | lupa + LVGL 桩干跑测试（93 项断言 + 2 轮 84s 演示回放） |
+| `preview/_dryrun.py` | lupa + LVGL 桩干跑测试（97 项断言 + 2 轮 84s 演示回放） |
 | `preview/preview*.png` | 由浏览器预览导出的效果图（Boost / 普通 / 阶段拼图） |
 
 ## 视觉与布局
@@ -30,16 +30,16 @@
 | 背景 | `#06070a` 近黑底 + 8 条纵向栅格；正常为暗灰线，回收染淡绿，Boost 染橙红 |
 | 顶栏 | 左：状态点 + 状态文字（`setSta`）；中：9 行纯色块叠出的梯形签 `READY` / `PARK` / `OFFLINE`；右：电压 `50.1V` |
 | 左列 | `BATTERY` 22px 大数字 + `%`，10 段琥珀电量条（`floor(电量/10)` 亮格），`RANGE` 取整 km |
-| 中轴 | `JBM56` 三位固定格车速：前导 0 用 `ghost #262729`，有效位 `#f4f4f2`，叠 1px 扫描线；下方 `KM/H` |
-| 右列 | 46×40 方框档位字 + 4 段 56° 旋转准星（随车速加速）+ 中文模式名；换档时边框/文字闪白 0.28s |
-| 底部 | 24 段斜切功率条（每段 3 片错位 2px 形成平行四边形）；左下峰值、右下当前 kW；右下角 ODO 风格单次里程 |
+| 中轴 | `JBM96` 三位固定格车速（起点 x=73，格宽 58）：前导 0 用 `ghost #262729`，有效位 `#f4f4f2`，叠 1px 扫描线；下方 `KM/H`（x=214, y=139） |
+| 右列 | 46×40 方框档位字（x=256, y=48，向右贴边）+ 4 个 3px 旋转小点准星（绕框右上角，随车速加速）+ 中文模式名；换档时边框/文字闪白 0.28s。准星不用 LVGL arc（真机小尺寸 arc 只渲染成中心圆点并导致演示卡死），改用普通圆角块定位 |
+| 底部 | 24 段斜切功率条（每段 3 片错位 2px 形成平行四边形，顶 y=162 整体下移 8px）；左下峰值（y=180）、右下当前 kW（y=172）；右下角 ODO 风格单次里程 |
 | Boost | 上下各 8 段 5px 能量带（`#661b12`→`#0d090b`）、顶部横线/底部 3px 亮线、车速下 6 层圆角辉光胶囊、功率条转橙红、`BOOST ACTIVE` 文案；4Hz 柔和脉冲 |
 | 回收 | 功率为负且 `< -60W`：数字与功率条转绿，条量程按 1500W 计算，栅格轻微染绿 |
 | 低电 | 电量 `<20%`：数字、亮格转红 |
 | 调色板 | 熔岩 C1：`BG #06070a`、`INK #f4f4f2`、`DIM #8c8f96`、`ACC #ff5f1f`、`ACC2 #ffb020`、`HOT #ff2a1a`、`N_FX #ff3b1f`、`REGEN #5cff7a`、`BLUE #22d3ff` |
 
 主要坐标写在 `ui.lua` 顶部常量区，`preview/preview.html` 使用同一组常量，修改时两边同步即可。
-全部动效仅用 LVGL 7.4 的基础对象（矩形、label、arc、`bg_color` / `bg_opa` / `opa_scale`），
+全部动效仅用 LVGL 7.4 的基础对象（矩形、label、`bg_color` / `opacity`，不含 arc/canvas/渐变/图片），
 不依赖 canvas、渐变样式、图片或动画补间；圆角/发光均由纯色块叠加，避免固件差异。
 
 ## 数据映射
@@ -101,7 +101,7 @@
 
 1. 把 `nbdash/drv/smc/drv.lua` 或 `nbdash/drv/smct/drv.lua` 按板卡复制为 `nbdash/ntm/drv.lua`；
    `main.lua` 会 `require "drv"`。
-2. 将 `nbdash/ntm/` 下的 `main.lua`、`ui.lua`、`wlanfuc.lua`、`drv.lua`、`index.html`、`JBM56.bin`
+2. 将 `nbdash/ntm/` 下的 `main.lua`、`ui.lua`、`wlanfuc.lua`、`drv.lua`、`index.html`、`JBM96.bin`
    打包进 LuatOS 固件 `/luadb`（或工程脚本搜索路径）。固件需包含 `nbdash`、`qlcd`、`lvgl`、`httpsrv`、`fskv` 等库。
 3. 首次无凭证：显示 NTM 风格的「首次配置」引导页（二维码 + SSID/密码/URL + 状态行）；
    手机连 `DASH_xxxx` 后访问 `http://192.168.4.1/` 配对。配对成功后自动进入仪表盘。
@@ -128,7 +128,7 @@ cd nbdash/ntm
 python preview/_dryrun.py
 ```
 
-当前结果：`ALL PASS: 93 项断言`，`preview/main.lua` 连续 2 轮 84s 回放无 `log.error` / `log.warn`。
+当前结果：`ALL PASS: 97 项断言`，`preview/main.lua` 连续 2 轮 84s 回放无 `log.error` / `log.warn`。
 浏览器预览的脚本已 `node --check`；截图由无头 Edge 导出后人工核对。
 
 ### 演示时间轴（84s，`preview/main.lua` 与 `preview.html` 同步）
@@ -149,8 +149,9 @@ python preview/_dryrun.py
 
 ## 已知边界
 
+- 真机首版曾出现演示停在 t=0：小尺寸准星 arc 在固件 LVGL 上只渲染成中心圆点，动态旋转更新会中断演示任务；现已改用 4 个普通圆角点，并给 `preview/main.lua` 加上 300ms+120ms 启动缓冲。
 - 未在实车/真实 320×240 QLCD 上做硬件验证；干跑测试只验证 Lua 逻辑与 LVGL 调用参数，不能替代上板目视确认。
-- 浏览器预览用 Bahnschrift / 微软雅黑近似真机 `opposans_m_12/16/22` 与 `JBM56`，字形宽度与真机可能略有差异；
+- 浏览器预览用 Bahnschrift / 微软雅黑近似真机 `opposans_m_12/16/22` 与 `JBM96`，字形宽度与真机可能略有差异；
   布局和颜色一致，最终以固件字体渲染为准。
 - NTM 主题为固定熔岩配色，没有 `/theme`、`/upload` 持久化；`uiThemeApply/Reset` 等旧主题接口不提供，
   `index.html` 的「个性化」页签已移除，避免调用不存在的接口。

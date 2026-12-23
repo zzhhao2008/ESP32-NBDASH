@@ -74,21 +74,21 @@
 
   /* 布局（320×240，所有坐标与 ui.lua 同步） */
   const BAT_LABEL_Y = 32, BAT_NUM_Y = 45, BAT_PCT_DY = 13;
-  const SEG_X = 12, SEG_Y = 82, SEG_N = 10, SEG_W = 6, SEG_H = 6, SEG_GAP = 2;
+  const SEG_X = 12, SEG_Y = 82, SEG_N = 10, SEG_W = 5, SEG_H = 6, SEG_GAP = 1;
   const RANGE_LABEL_Y = 95, RANGE_VAL_Y = 107;
-  const SPD_CELL = 34, SPD_START_X = 160 - SPD_CELL * 1.5, SPD_Y = 70, SPD_PX = 56;
-  const UNIT_X = 209, UNIT_Y = 128;
-  const GLOW_CX = 160, GLOW_CY = 131;
+  const SPD_CELL = 58, SPD_START_X = 160 - SPD_CELL * 1.5, SPD_Y = 50, SPD_PX = 96;
+  const UNIT_X = 214, UNIT_Y = 139;
+  const GLOW_CX = 160, GLOW_CY = 139;
   const GLOW = [
     { w: 160, h: 22, a: 0.10 }, { w: 146, h: 20, a: 0.19 }, { w: 132, h: 18, a: 0.32 },
     { w: 116, h: 16, a: 0.50 }, { w: 98, h: 13, a: 0.74 }, { w: 80, h: 10, a: 1.00 }
   ];
-  const GEAR_X = 240, GEAR_Y = 52, GEAR_W = 46, GEAR_H = 40;
-  const RET_CX = 285, RET_CY = 54, RET_R = 17, RET_ARC = 56;
-  const GEAR_LABEL_CX = 263, GEAR_LABEL_Y = 95;
-  const BAR_X0 = 76, BAR_Y = 154, PSEG_N = 24, PSEG_ADV = 7, PSEG_W = 5, PSEG_SLANT = 2;
-  const PEAK_X = 76, PEAK_Y = 174;
-  const PWR_RIGHT = 238, PWR_Y = 165, KW_X = 242, KW_Y = 180;
+  const GEAR_X = 256, GEAR_Y = 48, GEAR_W = 46, GEAR_H = 40;
+  const RET_CX = 302, RET_CY = 48, RET_R = 16;
+  const GEAR_LABEL_CX = 279, GEAR_LABEL_Y = 93;
+  const BAR_X0 = 76, BAR_Y = 162, PSEG_N = 24, PSEG_ADV = 7, PSEG_W = 5, PSEG_SLANT = 2;
+  const PEAK_X = 76, PEAK_Y = 180;
+  const PWR_RIGHT = 238, PWR_Y = 172, KW_X = 242, KW_Y = 186;
   const ODO_Y = 221, ODO_KM_RIGHT = 313, ODO_VAL_RIGHT = 297;
   const BOOST_ON_W = 2000, BOOST_OFF_W = 1700, PWR_MAX = 5000, REGEN_MAX = 1500, REGEN_ON = -60;
 
@@ -279,7 +279,7 @@
   ctx.scale(2, 2);
 
   const F = {
-    spd: '700 56px Bahnschrift, "DIN Alternate", "Arial Narrow", "Consolas", monospace',
+    spd: '700 96px Bahnschrift, "DIN Alternate", "Arial Narrow", "Consolas", monospace',
     z22: '700 22px Bahnschrift, "DIN Alternate", "Microsoft YaHei", sans-serif',
     z16: '600 16px Bahnschrift, "Microsoft YaHei", "PingFang SC", sans-serif',
     z12: '600 12px Bahnschrift, "Microsoft YaHei", "PingFang SC", sans-serif',
@@ -405,7 +405,7 @@
     drawDigits(actStr, ghostStr.length, actCol);
     // 扫描线（只覆盖 3 位数字区域）
     ctx.fillStyle = C.bg;
-    for (let y = SPD_Y + 5; y <= SPD_Y + 52; y += 3) ctx.fillRect(SPD_START_X, y, SPD_CELL * 3, 1);
+    for (let y = SPD_Y + 18; y <= SPD_Y + 84; y += 3) ctx.fillRect(SPD_START_X, y, SPD_CELL * 3, 1);
     // 单位（在辉光带右端上方）
     textSpaced('KM/H', UNIT_X, UNIT_Y, F.z12, n > 0.2 ? mix(C.dim, C.acc2, 0.6) : C.dim, 0.5, 'left');
 
@@ -425,13 +425,13 @@
     // 外框（1px 边 + 内底）
     ctx.fillStyle = gcol; ctx.fillRect(GEAR_X, GEAR_Y, GEAR_W, GEAR_H);
     ctx.fillStyle = C.bg; ctx.fillRect(GEAR_X + 1, GEAR_Y + 1, GEAR_W - 2, GEAR_H - 2);
-    // 准星：4 段 56° 弧，随车速旋转
+    // 准星：4 个 3px 小点，随车速绕档位框右上角旋转(与 ui.lua 同步, 不用 arc)
     const rot = G.ret;
-    ctx.strokeStyle = gcol; ctx.lineWidth = 2; ctx.lineCap = 'butt';
     for (let i = 0; i < 4; i++) {
-      const a0 = (rot + i * 90) * Math.PI / 180;
-      const a1 = (rot + i * 90 + RET_ARC) * Math.PI / 180;
-      ctx.beginPath(); ctx.arc(RET_CX, RET_CY, RET_R, a0, a1); ctx.stroke();
+      const a = (rot + i * 90) * Math.PI / 180;
+      const x = Math.round(RET_CX + RET_R * Math.cos(a) - 1.5);
+      const y = Math.round(RET_CY + RET_R * Math.sin(a) - 1.5);
+      rrect(x, y, 3, 3, 1, gcol);
     }
     // 档位字符 + 模式名
     text(G.gearTxt, GEAR_LABEL_CX, GEAR_Y + 7, F.z22, gcol, 'center');
