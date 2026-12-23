@@ -36,6 +36,8 @@
 > 只看 UI 效果：把 `minitemplate/preview/main.lua` 覆盖到 `minitemplate/main.lua` 后打包（或直接替换运行），不初始化蓝牙与 AP，虚拟遥测循环播放。
 > 完整版 `speedui/preview/` 还提供 `preview.html` 浏览器预览与 `_dryrun.py`（lupa + LVGL 桩）干跑测试。
 
+
+! 实际上 LuatOS Tools打包时可以直接手动指定每个需要的文件，不一定非要全部放在同一目录！
 ---
 
 ## `minitemplate/ui.lua` 的设计：UI 如何与其他组件配合
