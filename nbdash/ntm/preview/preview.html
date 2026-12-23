@@ -1,0 +1,642 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NBDASH · NTM 主题预览 (320×240)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #0b0d12; color: #d7dbe3;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; padding: 26px 16px 36px;
+  }
+  h1 { margin: 0 0 4px; font-size: 20px; font-weight: 700; letter-spacing: .04em; color: #f4f4f2; }
+  h1 em { font-style: normal; color: #ff5f1f; }
+  .sub { margin: 0 0 18px; color: #8c8f96; font-size: 12px; letter-spacing: .04em; }
+  .stage {
+    width: min(640px, 100%); aspect-ratio: 4 / 3; background: #06070a;
+    border: 1px solid #2a2e36; box-shadow: 0 18px 60px #000a; overflow: hidden;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .toolbar {
+    width: min(640px, 100%); margin-top: 14px; display: flex; flex-wrap: wrap; gap: 6px;
+    align-items: center;
+  }
+  button {
+    font: inherit; font-size: 12px; color: #c9cdd6; background: #11141b;
+    border: 1px solid #2a2e36; border-radius: 4px; padding: 5px 10px; cursor: pointer;
+  }
+  button:hover { border-color: #ff5f1f; color: #fff; }
+  button.on { background: #ff5f1f; border-color: #ff5f1f; color: #06070a; font-weight: 700; }
+  .toolbar .play { margin-left: auto; }
+  .spacer { flex: 1; }
+  .readout {
+    width: min(640px, 100%); margin-top: 12px; display: flex; justify-content: space-between;
+    gap: 16px; color: #8c8f96; font-size: 12px; line-height: 1.7;
+  }
+  .readout b { color: #f4f4f2; font-weight: 600; }
+  .readout .phase { color: #ff5f1f; }
+  @media (max-width: 520px) { .readout { flex-direction: column; gap: 2px; } }
+</style>
+</head>
+<body>
+<h1>NBDASH <em>NTM</em> 主题预览</h1>
+<p class="sub">320 × 240 原始分辨率 · 2× 等比显示 · 与 ui.lua 同坐标 / 同配色</p>
+<div class="stage"><canvas id="cv" width="640" height="480"></canvas></div>
+<div class="toolbar" id="phases"></div>
+<div class="readout">
+  <div><b id="roPhase">--</b><br><span class="phase" id="roSta">--</span></div>
+  <div style="text-align:right"><b id="roData">--</b><br><span id="roTime">t = 0.0s</span></div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ============================================================
+   * 令牌（与 ui.lua / NTM C1 熔岩一致）
+   * ============================================================ */
+  const C = {
+    bg: '#06070a', bg2: '#101218', line: '#2a2e36',
+    ink: '#f4f4f2', dim: '#8c8f96', ghost: '#262729',
+    acc: '#ff5f1f', acc2: '#ffb020', hot: '#ff2a1a', nfx: '#ff3b1f',
+    regen: '#5cff7a', blue: '#22d3ff', green: '#5cff7a', red: '#ff2a1a'
+  };
+
+  /* 背景网格 / Boost 能量带 */
+  const GRID_X = [23, 62, 101, 140, 179, 218, 257, 296];
+  const GRID_A = [0.34, 0.46, 0.40, 0.34, 0.30, 0.34, 0.40, 0.46];
+  const BANDS_TOP = ['#661b12', '#591911', '#4c1610', '#40130f', '#33110e', '#260e0d', '#1a0b0b', '#0d090b'];
+  const BANDS_BOT = BANDS_TOP.slice().reverse();
+  const BAND_H = 5, BAND_TY = 20, BAND_BY = 196, HOTLINE_Y = 237, TOPLINE_Y = 19;
+
+  /* 布局（320×240，所有坐标与 ui.lua 同步） */
+  const BAT_LABEL_Y = 32, BAT_NUM_Y = 45, BAT_PCT_DY = 13;
+  const SEG_X = 12, SEG_Y = 82, SEG_N = 10, SEG_W = 6, SEG_H = 6, SEG_GAP = 2;
+  const RANGE_LABEL_Y = 95, RANGE_VAL_Y = 107;
+  const SPD_CELL = 34, SPD_START_X = 160 - SPD_CELL * 1.5, SPD_Y = 70, SPD_PX = 56;
+  const UNIT_X = 209, UNIT_Y = 128;
+  const GLOW_CX = 160, GLOW_CY = 131;
+  const GLOW = [
+    { w: 160, h: 22, a: 0.10 }, { w: 146, h: 20, a: 0.19 }, { w: 132, h: 18, a: 0.32 },
+    { w: 116, h: 16, a: 0.50 }, { w: 98, h: 13, a: 0.74 }, { w: 80, h: 10, a: 1.00 }
+  ];
+  const GEAR_X = 240, GEAR_Y = 52, GEAR_W = 46, GEAR_H = 40;
+  const RET_CX = 285, RET_CY = 54, RET_R = 17, RET_ARC = 56;
+  const GEAR_LABEL_CX = 263, GEAR_LABEL_Y = 95;
+  const BAR_X0 = 76, BAR_Y = 154, PSEG_N = 24, PSEG_ADV = 7, PSEG_W = 5, PSEG_SLANT = 2;
+  const PEAK_X = 76, PEAK_Y = 174;
+  const PWR_RIGHT = 238, PWR_Y = 165, KW_X = 242, KW_Y = 180;
+  const ODO_Y = 221, ODO_KM_RIGHT = 313, ODO_VAL_RIGHT = 297;
+  const BOOST_ON_W = 2000, BOOST_OFF_W = 1700, PWR_MAX = 5000, REGEN_MAX = 1500, REGEN_ON = -60;
+
+  const GEAR_SPEC = {
+    0: { txt: 'A', mode: '助力推行', col: C.green },
+    1: { txt: 'E', mode: '节能模式', col: C.green },
+    2: { txt: 'D', mode: '通勤模式', col: C.blue },
+    3: { txt: 'S', mode: '运动模式', col: C.red }
+  };
+  function gearSpec(gear, locked, stale) {
+    if (stale) return { txt: '-', mode: '--', col: C.dim };
+    if (locked) return { txt: 'P', mode: '已锁车', col: C.acc2 };
+    const n = Number(gear);
+    if (gear === null || gear === undefined || !isFinite(n)) return { txt: '-', mode: '--', col: C.dim };
+    if (n >= 4) return { txt: 'X', mode: '自定义模式', col: C.red };
+    return GEAR_SPEC[n] || { txt: '-', mode: '--', col: C.dim };
+  }
+
+  /* ============================================================
+   * 颜色 / 数学 / 格式化
+   * ============================================================ */
+  function clamp(v, a, b) { a = a === undefined ? 0 : a; b = b === undefined ? 1 : b; return v < a ? a : v > b ? b : v; }
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function eo4(x) { const u = 1 - clamp(x); return 1 - u * u * u * u; }
+  function smooth01(x) { x = clamp(x); return x * x * (3 - 2 * x); }
+  function pulse(ph) { ph = ((ph % 1) + 1) % 1; return ph < 0.2 ? eo4(ph / 0.2) : 1 - eo4((ph - 0.2) / 0.8); }
+  function hex2rgb(h) { h = h.replace('#', ''); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; }
+  function rgb2hex(r, g, b) {
+    const f = v => ('0' + Math.round(clamp(v, 0, 255)).toString(16)).slice(-2);
+    return '#' + f(r) + f(g) + f(b);
+  }
+  function mix(a, b, k) {
+    const A = hex2rgb(a), B = hex2rgb(b); k = clamp(k);
+    return rgb2hex(lerp(A[0], B[0], k), lerp(A[1], B[1], k), lerp(A[2], B[2], k));
+  }
+  function fmtDist(v) {
+    v = clamp(Number(v) || 0, 0, 999);
+    return v >= 100 ? String(Math.floor(v + 0.5)) : v.toFixed(1);
+  }
+
+  /* ============================================================
+   * 遥测时间轴（与 preview/main.lua 同步）
+   * ============================================================ */
+  const CYCLE = 84;
+  function seg(t, a, b, v0, v1) { return lerp(v0, v1, clamp((t - a) / (b - a))); }
+  function smoothSeg(t, a, b, v0, v1) { return lerp(v0, v1, smooth01((t - a) / (b - a))); }
+
+  function phaseOf(t) {
+    if (t < 5) return 'P 驻车';
+    if (t < 11) return 'A 助力推行';
+    if (t < 19) return 'E 节能模式';
+    if (t < 27) return 'D 通勤模式';
+    if (t < 35) return 'S 运动模式';
+    if (t < 47) return 'X 自定义模式 · BOOST';
+    if (t < 54) return 'S 运动模式 · 高速巡航';
+    if (t < 62) return 'D 通勤模式 · 动能回收';
+    if (t < 68) return 'E 节能模式 · 低电告警';
+    if (t < 72) return '离线 · 自动重连中';
+    return 'D 恢复在线';
+  }
+
+  function snapshot(t) {
+    if (t >= 68 && t < 72) return { offline: true };
+    let locked = false, gear = 0, speed = 0, power = 0, battery = 76, range = 41, trip = 12.3 + t * 0.008;
+    if (t < 5) {
+      locked = true; gear = 0; speed = 0; power = 0; battery = 78; range = 43;
+    } else if (t < 11) {
+      gear = 0; speed = smoothSeg(t, 5, 7.2, 0, 11) + 0.8 * Math.sin((t - 7.2) * 1.8);
+      power = seg(t, 5, 6.2, 120, 330) + 30 * Math.sin((t - 5) * 2.1);
+      battery = 77; range = 42;
+    } else if (t < 19) {
+      gear = 1; speed = 23 + 2.2 * Math.sin((t - 11) * 0.9);
+      power = 560 + 70 * Math.sin((t - 11) * 1.4);
+      battery = 75; range = 41;
+    } else if (t < 27) {
+      gear = 2; speed = smoothSeg(t, 19, 22, 26, 43) + 2.0 * Math.sin((t - 22) * 1.1);
+      power = smoothSeg(t, 19, 22, 600, 1050) + 110 * Math.sin((t - 19) * 1.5);
+      battery = 72; range = 39;
+    } else if (t < 35) {
+      gear = 3; speed = smoothSeg(t, 27, 31.5, 40, 74) + 1.2 * Math.sin((t - 31.5) * 1.3);
+      power = smoothSeg(t, 27, 31.5, 1000, 1900) + 60 * Math.sin((t - 27) * 1.7);
+      battery = 68; range = 37;
+    } else if (t < 47) {
+      gear = 4;
+      speed = t < 40.5 ? smoothSeg(t, 35, 40.5, 74, 98) : 98 + 1.6 * Math.sin((t - 40.5) * 1.4);
+      power = t < 39.5 ? smoothSeg(t, 35, 39.5, 2100, 5700) : 5700 + 130 * Math.sin((t - 39.5) * 2.2);
+      battery = 60; range = 33;
+    } else if (t < 54) {
+      gear = 3; speed = smoothSeg(t, 47, 50, 94, 80) + 1.8 * Math.sin((t - 50) * 1.2);
+      power = smoothSeg(t, 47, 50, 1900, 1450) + 120 * Math.sin((t - 47) * 1.5);
+      battery = 56; range = 30;
+    } else if (t < 62) {
+      gear = 2; const u = clamp((t - 54) / 7, 0, 1);
+      speed = smoothSeg(t, 54, 61, 64, 15);
+      power = -(500 + 750 * Math.sin(Math.PI * clamp(u * 0.92 + 0.04, 0, 1))) + 40 * Math.sin((t - 54) * 2.2);
+      battery = 56 + 1.2 * u; range = 30;
+    } else if (t < 68) {
+      gear = 1; speed = 27 + 2.0 * Math.sin((t - 62) * 1.2);
+      power = 430 + 55 * Math.sin((t - 62) * 1.8);
+      battery = 18; range = 9;
+    } else if (t < 72) {
+      return { offline: true };
+    } else {
+      gear = 2; speed = smoothSeg(t, 72, 74, 0, 22) + 1.6 * Math.sin((t - 74) * 1.1);
+      power = smoothSeg(t, 72, 74, 0, 620) + 50 * Math.sin((t - 72) * 1.5);
+      battery = 76; range = 41;
+    }
+    return {
+      offline: false, locked, gear, speed, power, battery: Math.round(battery),
+      voltage: 40 + battery * 0.13, range, trip, trip_time: 5000
+    };
+  }
+
+  /* ============================================================
+   * 运行态（镜像 ui.lua 的 g）
+   * ============================================================ */
+  const G = {
+    t: 0, at: 0, playing: true, pinned: null,
+    stale: true, staleMsg: '等待数据', staleCol: C.acc2,
+    locked: false, gearVal: null, gearTxt: '-', gearMode: '--', gearCol: C.dim, gearFlash: 0,
+    gearTarget: { txt: '-', mode: '--', col: C.dim },
+    spdT: 0, spd: 0, pwT: 0, pw: 0, batT: 0, bat: 0, batValid: false,
+    boostOn: false, boost: 0, peak: 0, trip: null, range: null, volt: null,
+    staTxt: '在线', staCol: null, dotOn: 1,
+    ret: 0, retQ: -1
+  };
+
+  function setGearImmediate() {
+    const n = Number(G.gearVal);
+    let spec;
+    if (G.stale) spec = gearSpec(null, false, true);
+    else spec = gearSpec(Number.isFinite(n) ? n : null, G.locked, false);
+    if (spec.txt !== G.gearTxt || spec.col !== G.gearCol || spec.mode !== G.gearMode) {
+      G.gearFlash = 0.28;
+    }
+    G.gearTxt = spec.txt; G.gearMode = spec.mode; G.gearCol = spec.col;
+  }
+
+  function dashClear(msg, col) {
+    G.stale = true; G.staleMsg = msg || '离线'; G.staleCol = col || C.acc2;
+    G.spdT = 0; G.spd = 0; G.pwT = 0; G.pw = 0; G.batT = 0; G.bat = 0; G.batValid = false;
+    G.locked = false; G.gearVal = null; G.boostOn = false; G.boost = 0; G.peak = 0;
+    G.trip = null; G.range = null; G.volt = null;
+    setGearImmediate();
+    if (G.gearFlash > 0) G.gearFlash = 0.28;
+  }
+
+  function updateDash(info, instant) {
+    if (!info) return;
+    G.stale = false;
+    G.spdT = clamp(Number(info.speed) || 0, 0, 999);
+    G.pwT = Number(info.power) || 0;
+    const bat = Number(info.battery);
+    if (info.battery !== null && info.battery !== undefined && isFinite(bat)) { G.batT = clamp(bat, 0, 100); G.batValid = true; }
+    else G.batValid = false;
+    G.locked = !!info.locked;
+    G.gearVal = info.gear;
+    G.range = (info.range === null || info.range === undefined) ? null : Number(info.range);
+    G.trip = (info.trip === null || info.trip === undefined) ? null : Number(info.trip);
+    G.volt = (info.voltage === null || info.voltage === undefined) ? null : Number(info.voltage);
+    const pk = Number(info.peak_power);
+    if (isFinite(pk) && pk > G.peak) G.peak = pk;
+    if (G.pwT > G.peak) G.peak = G.pwT;
+    setGearImmediate();
+    if (instant) {
+      G.spd = G.spdT; G.pw = G.pwT; G.bat = G.batValid ? G.batT : 0;
+      G.boostOn = !G.locked && G.pw >= BOOST_ON_W;
+      G.boost = G.boostOn ? 1 : 0;
+    }
+  }
+
+  function renderStatus() {
+    const G_ = G;
+    const online = !G_.stale && G_.staCol === null && G_.staTxt === '在线';
+    let tc, dc;
+    if (G_.staCol) { tc = G_.staCol; dc = G_.staCol; }
+    else if (online) { tc = C.green; dc = C.green; }
+    else { tc = C.dim; dc = C.acc2; }
+    G_.staTextCol = tc; G_.dotCol = dc;
+    G_.resolvedOnline = online;
+  }
+
+  /* ============================================================
+   * Canvas 绘制（逻辑坐标 320×240，ctx 2×）
+   * ============================================================ */
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  ctx.scale(2, 2);
+
+  const F = {
+    spd: '700 56px Bahnschrift, "DIN Alternate", "Arial Narrow", "Consolas", monospace',
+    z22: '700 22px Bahnschrift, "DIN Alternate", "Microsoft YaHei", sans-serif',
+    z16: '600 16px Bahnschrift, "Microsoft YaHei", "PingFang SC", sans-serif',
+    z12: '600 12px Bahnschrift, "Microsoft YaHei", "PingFang SC", sans-serif',
+    zh12: '700 12px "Microsoft YaHei", "PingFang SC", "Bahnschrift", sans-serif'
+  };
+
+  function text(s, x, y, font, color, align) {
+    ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align || 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(String(s), x, y);
+  }
+  function textSpaced(s, x, y, font, color, spacing, align) {
+    // 给英文小标签加轻微字距；align: left / center
+    ctx.font = font; ctx.fillStyle = color; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    let total = 0; for (const ch of s) total += ctx.measureText(ch).width + spacing; total -= spacing;
+    let cx = align === 'center' ? x - total / 2 : x;
+    for (const ch of s) { ctx.fillText(ch, cx, y); cx += ctx.measureText(ch).width + spacing; }
+  }
+  function rrect(x, y, w, h, r, color) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.fillStyle = color; ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); ctx.fill();
+  }
+  function line(x1, y1, x2, y2, color, lw) {
+    ctx.strokeStyle = color; ctx.lineWidth = lw || 1; ctx.beginPath(); ctx.moveTo(x1, y1 + 0.5); ctx.lineTo(x2, y2 + 0.5); ctx.stroke();
+  }
+  function bootTime() {
+    const d = new Date();
+    return '15:09';
+  }
+
+  function draw(instant) {
+    /* ---------- 状态推导 ---------- */
+    const n = clamp(G.boost, 0, 1);
+    const boostQ = Math.round(n * 20) / 20;
+    const regenK = clamp(-G.pw / REGEN_MAX, 0, 1);
+    const regen = !G.stale && G.pw < REGEN_ON;
+    const parkDim = G.stale ? 0.55 : 1;
+    const p4 = pulse(G.at * 4);
+    const pulseQ = Math.round((0.55 + 0.45 * p4) * 10) / 10;
+    const bandStrength = Math.round(n * (0.78 + 0.22 * pulseQ) * 20) / 20;
+    const glowStrength = Math.round(n * pulseQ * 20) / 20;
+    const lockedDim = G.locked && !G.stale ? 0.8 : 1;
+
+    /* ---------- L0 背景 ---------- */
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 0, 320, 240);
+    // 上下能量带
+    for (let i = 0; i < 8; i++) {
+      ctx.fillStyle = mix(C.bg, BANDS_TOP[i], bandStrength); ctx.fillRect(0, BAND_TY + i * BAND_H, 320, BAND_H);
+      ctx.fillStyle = mix(C.bg, BANDS_BOT[i], bandStrength); ctx.fillRect(0, BAND_BY + i * BAND_H, 320, BAND_H);
+    }
+    // 纵向网格
+    for (let i = 0; i < GRID_X.length; i++) {
+      const base = mix(C.bg, C.line, GRID_A[i]);
+      let col = base;
+      if (n > 0.01) col = mix(base, C.nfx, 0.36 * n);
+      else if (regenK > 0.05) col = mix(base, C.regen, 0.22 * regenK);
+      ctx.fillStyle = col; ctx.fillRect(GRID_X[i], BAND_TY, 1, 240 - BAND_TY);
+    }
+    // 上下边线
+    const topLineCol = n > 0.02 ? mix(C.line, C.nfx, 0.85 * n) : C.line;
+    ctx.fillStyle = topLineCol; ctx.fillRect(0, TOPLINE_Y, 320, 1);
+    ctx.fillStyle = mix(C.bg, C.nfx, 0.9 * n); ctx.fillRect(0, HOTLINE_Y, 320, 240 - HOTLINE_Y);
+
+    /* ---------- L1 速度发光胶囊（在数字下方） ---------- */
+    if (n > 0.01) {
+      for (let i = 0; i < GLOW.length; i++) {
+        const g = GLOW[i];
+        const a = clamp(glowStrength * g.a * 1.05, 0, 1);
+        const col = mix(C.bg, i === GLOW.length - 1 ? C.nfx : C.acc, a);
+        rrect(GLOW_CX - g.w / 2, GLOW_CY - g.h / 2, g.w, g.h, g.h / 2, col);
+      }
+    }
+
+    /* ---------- L2 左侧：电量 / 续航 ---------- */
+    const batFont = F.z22;
+    const batValid = G.batValid && !G.stale;
+    let batShown = '--', batCol = C.dim;
+    const bt = batValid ? Math.floor(clamp(G.bat, 0, 100) + 0.5) : 0;
+    if (batValid) {
+      batShown = String(bt);
+      batCol = bt < 20 ? C.red : C.ink;
+      textSpaced('BATTERY', 12, BAT_LABEL_Y, F.z12, C.dim, 0.8, 'left');
+      text(batShown, 12, BAT_NUM_Y, batFont, batCol, 'left');
+      const tw = ctx.measureText ? (function(){ ctx.font = batFont; return ctx.measureText(batShown).width; })() : 24;
+      text('%', 12 + tw + 2, BAT_NUM_Y + BAT_PCT_DY, F.z12, C.dim, 'left');
+    } else {
+      textSpaced('BATTERY', 12, BAT_LABEL_Y, F.z12, C.dim, 0.8, 'left');
+      text('--', 12, BAT_NUM_Y, batFont, C.dim, 'left');
+    }
+    // 10 段电量条
+    const lit = batValid ? Math.min(SEG_N, Math.floor(clamp(G.bat, 0, 100) / 10 + 1e-6)) : 0;
+    const segOn = batValid ? (bt < 20 ? C.red : C.acc2) : C.dim;
+    const segOff = mix(C.bg, C.acc2, 0.16);
+    for (let i = 0; i < SEG_N; i++) {
+      ctx.fillStyle = i < lit ? segOn : segOff;
+      ctx.fillRect(SEG_X + i * (SEG_W + SEG_GAP), SEG_Y, SEG_W, SEG_H);
+    }
+    textSpaced('RANGE', 12, RANGE_LABEL_Y, F.z12, C.dim, 0.8, 'left');
+    text(G.stale || G.range === null ? '--' : Math.floor(G.range + 0.5) + ' km', 12, RANGE_VAL_Y, F.z16, G.stale || G.range === null ? C.dim : C.ink, 'left');
+
+    /* ---------- L2 中央：车速（三位固定格，前导 0 暗显） ---------- */
+    let ghostStr, actStr, ghostCol, actCol;
+    if (G.stale) {
+      ghostStr = '00'; actStr = '-'; ghostCol = mix(C.ghost, C.nfx, 0.12 * n); actCol = C.dim;
+    } else {
+      const v = clamp(Math.floor(G.spd + 0.5), 0, 999);
+      const s = ('00' + v).slice(-3);
+      let first = 0; while (first < 2 && s.charAt(first) === '0') first++;
+      ghostStr = s.slice(0, first); actStr = s.slice(first);
+      ghostCol = G.locked ? mix(C.ghost, C.dim, 0.22) : mix(C.ghost, C.nfx, 0.16 * n);
+      actCol = G.locked ? C.dim : C.ink;
+    }
+    ctx.textBaseline = 'top'; ctx.textAlign = 'center';
+    ctx.font = F.spd;
+    function drawDigits(str, startCell, color) {
+      ctx.fillStyle = color;
+      for (let i = 0; i < str.length; i++) {
+        ctx.fillText(str.charAt(i), SPD_START_X + (startCell + i + 0.5) * SPD_CELL, SPD_Y);
+      }
+    }
+    if (ghostStr) drawDigits(ghostStr, 0, ghostCol);
+    drawDigits(actStr, ghostStr.length, actCol);
+    // 扫描线（只覆盖 3 位数字区域）
+    ctx.fillStyle = C.bg;
+    for (let y = SPD_Y + 5; y <= SPD_Y + 52; y += 3) ctx.fillRect(SPD_START_X, y, SPD_CELL * 3, 1);
+    // 单位（在辉光带右端上方）
+    textSpaced('KM/H', UNIT_X, UNIT_Y, F.z12, n > 0.2 ? mix(C.dim, C.acc2, 0.6) : C.dim, 0.5, 'left');
+
+    /* ---------- L2 顶部提示：BOOST ACTIVE / 离线提示 ---------- */
+    if (G.stale) {
+      const msg = G.staleMsg || '离线';
+      text(msg, 160, 43, F.zh12, G.staleCol, 'center');
+    } else if (n > 0.18) {
+      textSpaced('BOOST ACTIVE', 160, 43, F.z12, mix(C.nfx, C.acc2, 0.35 * p4 * n), 0.9, 'center');
+    } else if (G.locked) {
+      // 驻车保持极简，不额外加提示
+    }
+
+    /* ---------- L2 右侧：档位框 + 准星 + 模式名 ---------- */
+    let gcol = G.gearCol;
+    if (G.gearFlash > 0) gcol = mix(gcol, C.ink, 0.55 * clamp(G.gearFlash / 0.28, 0, 1));
+    // 外框（1px 边 + 内底）
+    ctx.fillStyle = gcol; ctx.fillRect(GEAR_X, GEAR_Y, GEAR_W, GEAR_H);
+    ctx.fillStyle = C.bg; ctx.fillRect(GEAR_X + 1, GEAR_Y + 1, GEAR_W - 2, GEAR_H - 2);
+    // 准星：4 段 56° 弧，随车速旋转
+    const rot = G.ret;
+    ctx.strokeStyle = gcol; ctx.lineWidth = 2; ctx.lineCap = 'butt';
+    for (let i = 0; i < 4; i++) {
+      const a0 = (rot + i * 90) * Math.PI / 180;
+      const a1 = (rot + i * 90 + RET_ARC) * Math.PI / 180;
+      ctx.beginPath(); ctx.arc(RET_CX, RET_CY, RET_R, a0, a1); ctx.stroke();
+    }
+    // 档位字符 + 模式名
+    text(G.gearTxt, GEAR_LABEL_CX, GEAR_Y + 7, F.z22, gcol, 'center');
+    text(G.gearMode, GEAR_LABEL_CX, GEAR_LABEL_Y, F.zh12, G.stale ? C.dim : (G.gearTxt === 'P' ? C.acc2 : C.dim), 'center');
+
+    /* ---------- L2 底部：功率斜切条 ---------- */
+    const pwrFill = G.stale ? 0 : (G.pw < REGEN_ON ? clamp(-G.pw / REGEN_MAX, 0, 1) : clamp(G.pw / PWR_MAX, 0, 1));
+    let pseg = Math.floor(pwrFill * PSEG_N + 1e-6);
+    if (pseg > PSEG_N) pseg = PSEG_N;
+    const offCol = mix(C.bg, C.nfx, 0.10 + 0.05 * n);
+    for (let i = 0; i < PSEG_N; i++) {
+      let onCol;
+      const k = i / (PSEG_N - 1);
+      if (regen) onCol = mix(C.regen, C.green, 0.2 * k);
+      else {
+        onCol = mix(C.acc, C.hot, 0.75 * k);
+        if (n > 0.01) onCol = mix(onCol, mix(C.nfx, C.hot, 0.85 * k), n);
+      }
+      const col = i < pseg ? onCol : offCol;
+      const bx = BAR_X0 + i * PSEG_ADV;
+      ctx.fillStyle = col;
+      ctx.fillRect(bx, BAR_Y + 8, PSEG_W, 4);             // 下片
+      ctx.fillRect(bx + 1, BAR_Y + 4, PSEG_W, 4);         // 中片
+      ctx.fillRect(bx + PSEG_SLANT, BAR_Y, PSEG_W, 4);    // 上片
+    }
+
+    /* ---------- L2 功率读数 / 峰值 / 里程 ---------- */
+    // 峰值（左）
+    const peakStr = G.stale ? '峰值 -- kW' : '峰值 ' + (G.peak / 1000).toFixed(1) + ' kW';
+    text(peakStr, PEAK_X, PEAK_Y, F.zh12, C.dim, 'left');
+    // 当前功率（右对齐到 BAR 右端）
+    let pwrStr = '--', pwrCol = C.dim;
+    if (!G.stale) {
+      let kw = G.pw / 1000;
+      if (Math.abs(kw) < 0.05) kw = 0; // 避免缓动趋近 0 时出现 "-0.0"
+      pwrStr = kw.toFixed(1);
+      pwrCol = G.pw < REGEN_ON ? C.regen : (n > 0.25 ? mix(C.nfx, C.acc2, 0.35 * p4 * n) : C.ink);
+    }
+    text(pwrStr, PWR_RIGHT, PWR_Y, F.z22, pwrCol, 'right');
+    text('kW', KW_X, KW_Y, F.z12, C.dim, 'left');
+    // 单次里程（ODO 风格：前导 0 暗显）
+    if (!G.stale && G.trip !== null) {
+      const val = fmtDist(G.trip);
+      const zeros = '00000000'.slice(Math.min(8, val.length));
+      ctx.font = F.z12; ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+      ctx.fillStyle = C.ink; ctx.fillText(val, ODO_VAL_RIGHT, ODO_Y);
+      const valW = ctx.measureText(val).width;
+      ctx.fillStyle = C.dim; ctx.fillText(zeros, ODO_VAL_RIGHT - valW, ODO_Y);
+      ctx.textAlign = 'left'; ctx.fillStyle = C.dim; ctx.fillText('km', ODO_KM_RIGHT - 12, ODO_Y);
+    } else {
+      text('--', ODO_VAL_RIGHT, ODO_Y, F.z12, C.dim, 'right');
+      text('km', ODO_KM_RIGHT - 12, ODO_Y, F.z12, C.dim, 'left');
+    }
+
+    /* ---------- 顶栏 ---------- */
+    // 状态点 + 状态文字（左）
+    const online = !G.stale && G.staCol === null && G.staTxt === '在线';
+    const tc = G.staCol || (online ? C.green : C.dim);
+    const dc = G.staCol || (online ? C.green : C.acc2);
+    let dotA = 1;
+    if (G.staCol === null && G.staTxt !== '在线') dotA = (Math.floor(G.at * 4) % 2 === 0) ? 1 : 0.34;
+    ctx.globalAlpha = dotA; rrect(8, 7, 6, 6, 3, dc); ctx.globalAlpha = 1;
+    text(G.staTxt, 18, 2, F.zh12, tc, 'left');
+
+    // READY / PARK / OFFLINE 梯形签
+    let badgeTxt, badgeCol;
+    if (G.stale) { badgeTxt = 'OFFLINE'; badgeCol = C.hot; }
+    else if (G.locked) { badgeTxt = 'PARK'; badgeCol = C.acc2; }
+    else { badgeTxt = 'READY'; badgeCol = C.acc; }
+    if (badgeCol === C.acc && n > 0.5) badgeCol = mix(C.acc, C.nfx, 0.35 * n);
+    for (let i = 0; i < 9; i++) {
+      const w = 48 + i * 2;
+      ctx.fillStyle = badgeCol; ctx.fillRect(160 - w / 2, i * 2, w, 2);
+    }
+    text(badgeTxt, 160, 1, F.z12, C.bg, 'center');
+
+    // 电压（右）
+    text(G.stale || G.volt === null ? '--' : G.volt.toFixed(1) + 'V', 312, 2, F.z12, C.dim, 'right');
+  }
+
+  /* ============================================================
+   * 帧循环 / 时间轴控制
+   * ============================================================ */
+  function tick(dt) {
+    dt = Math.min(Math.max(dt, 0), 0.1);
+    G.at += dt;
+    if (G.gearFlash > 0) G.gearFlash = Math.max(0, G.gearFlash - dt);
+
+    /* 时间轴推进（手动钉住某阶段时不自动走） */
+    if (G.playing) {
+      G.t += dt; if (G.t >= CYCLE) G.t -= CYCLE;
+      feedTimeline(G.t, false);
+    }
+
+    if (!G.stale) {
+      const k1 = 1 - Math.exp(-dt * 11), k2 = 1 - Math.exp(-dt * 7), k3 = 1 - Math.exp(-dt * 3);
+      G.spd += (G.spdT - G.spd) * k1;
+      G.pw += (G.pwT - G.pw) * k2;
+      if (G.batValid) G.bat += (G.batT - G.bat) * k3;
+      // Boost 回差判定 + 缓动
+      if (G.locked) G.boostOn = false;
+      else if (G.boostOn) { if (G.pw < BOOST_OFF_W) G.boostOn = false; }
+      else if (G.pw >= BOOST_ON_W) G.boostOn = true;
+      const tb = G.boostOn ? 1 : 0;
+      G.boost += (tb - G.boost) * (1 - Math.exp(-dt * (G.boostOn ? 14 : 7)));
+      if (Math.abs(tb - G.boost) < 0.004) G.boost = tb;
+    } else G.boost = 0;
+
+    // 准星转速：40°/s + 车速×3.2（封顶 120）
+    const rotSpeed = 40 + Math.min(G.spd, 120) * 3.2;
+    G.ret = (G.ret + dt * rotSpeed) % 360;
+  }
+
+  let lastStale = null, lastOffline = null;
+  function feedTimeline(t, instant) {
+    const s = snapshot(t);
+    if (s.offline) {
+      if (!G.stale || instant) {
+        G.staTxt = '断开, 自动重连'; G.staCol = null;
+        dashClear('离线, 自动重连中…', null);
+        if (instant) G.staleMsg = '离线, 自动重连中…';
+      }
+    } else {
+      if (G.stale) { G.staTxt = '在线'; G.staCol = null; }
+      updateDash(s, instant);
+    }
+  }
+
+  function jumpTo(t) {
+    G.t = ((t % CYCLE) + CYCLE) % CYCLE;
+    G.playing = false;
+    G.at = G.at || 0;
+    // 重置运行态，用目标值直接渲染该阶段（直接展示阶段效果，不做跨场景积分）
+    G.stale = true; G.boostOn = false; G.boost = 0; G.peak = 0; G.spdT = 0; G.spd = 0; G.pwT = 0; G.pw = 0;
+    G.batValid = false; G.bat = 0; G.batT = 0; G.locked = false; G.gearVal = null; G.trip = null; G.range = null; G.volt = null;
+    G.staTxt = '在线'; G.staCol = null;
+    setGearImmediate();
+    G.gearFlash = 0;
+    feedTimeline(G.t, true);
+    // 直接跳到中后段时补上该阶段此前已经积累的峰值功率
+    if (G.t >= 40 && G.t < 68) G.peak = 5700;
+    G.ret = 0; G.retQ = -1; G.gearFlash = 0;
+    G.boostOn = !G.locked && G.pw >= BOOST_ON_W; G.boost = G.boostOn ? 1 : 0;
+    updateUI();
+  }
+
+  function updateUI() {
+    draw();
+    document.getElementById('roPhase').textContent = phaseOf(G.t);
+    document.getElementById('roSta').textContent = G.stale ? ('状态 · ' + G.staleMsg) : ('状态 · ' + G.staTxt);
+    document.getElementById('roData').textContent = G.stale ? '遥测已清空' :
+      ('速度 ' + Math.round(G.spdT) + ' km/h · 功率 ' + (G.pwT / 1000).toFixed(1) + ' kW · 电量 ' + G.batT + '%');
+    document.getElementById('roTime').textContent = 't = ' + G.t.toFixed(1) + 's' + (G.playing ? ' · 自动演示' : ' · 已暂停');
+    document.querySelectorAll('#phases button').forEach(b => b.classList.toggle('on', !G.playing && Math.abs(Number(b.dataset.t) - G.t) < 0.05));
+  }
+
+  /* 播放器 */
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    tick(dt);
+    draw();
+    if (Math.floor(now / 120) !== frame._lastUi) { frame._lastUi = Math.floor(now / 120); updateUI(); }
+    requestAnimationFrame(frame);
+  }
+
+  const PHASES = [
+    ['驻车 P', 1], ['A 助力', 8], ['E 节能', 15], ['D 通勤', 23], ['S 运动', 32],
+    ['X BOOST', 41], ['D 回收', 57], ['E 低电', 64], ['离线', 70]
+  ];
+  const bar = document.getElementById('phases');
+  PHASES.forEach(([name, t]) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.dataset.t = t;
+    b.addEventListener('click', () => jumpTo(t));
+    bar.appendChild(b);
+  });
+  const bPlay = document.createElement('button'); bPlay.type = 'button'; bPlay.textContent = 'Ⅱ 暂停'; bPlay.className = 'on play';
+  const bSp = document.createElement('span'); bSp.className = 'spacer'; bar.appendChild(bSp); bar.appendChild(bPlay);
+  function setPlay(on) {
+    G.playing = on;
+    if (on) G.t = ((G.t % CYCLE) + CYCLE) % CYCLE;
+    bPlay.textContent = on ? 'Ⅱ 暂停' : '▶ 演示'; bPlay.classList.toggle('on', on);
+    updateUI();
+  }
+  bPlay.addEventListener('click', () => setPlay(!G.playing));
+
+  /* 初始化：URL 参数 ?t=41 定格在某一秒；?play=1 自动播放 */
+  const q = new URLSearchParams(location.search);
+  G.ret = 0; G.retQ = -1; G.gearFlash = 0;
+  G.at = 0;
+  if (q.has('t')) {
+    jumpTo(Number(q.get('t')) || 0);
+    bPlay.textContent = '▶ 演示'; bPlay.classList.remove('on');
+  } else {
+    G.t = 0; G.staTxt = '在线';
+    feedTimeline(0, true);               // 首帧直接加载并定格
+    G.playing = true;
+    bPlay.textContent = 'Ⅱ 暂停'; bPlay.classList.add('on');
+    updateUI();
+  }
+  // URL 的 play=1 覆盖静态 t
+  if (q.get('play') === '1') { G.playing = true; bPlay.textContent = 'Ⅱ 暂停'; bPlay.classList.add('on'); updateUI(); }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@
 | 目录 / 文件 | 说明 |
 |---|---|
 | `minitemplate/` | **最简 UI 示例模板（推荐从这里开始）**：完整保留配网 / 蓝牙配对 / OTA / 日志业务，`ui.lua` 只保留最小可读的“配置引导页 + 仪表盘”，重点演示 UI 如何与其他模块配合 |
+| `ntm/` | **NTM 主题（320×240 熔岩 C1 风格）**：梯形状态签、栅格底、暗前导 0 扫描线车速、红框档位 + 旋转准星、斜切 24 段功率条、Boost 能量带/辉光胶囊；接口与 `minitemplate` 一致，含 `preview/` 浏览器预览与 93 项干跑测试 |
 | `speedui/` | 完整版「APEX 竞速舱」UI：200° 速度主弧、canvas 粒子、点火扫表、锁车车模、主题配色与自定义图片；含 `preview/` 浏览器预览与干跑测试 |
 | `uidesign/` | 旧版大环仪表 UI 设计与预览产物 |
 | `drv/smc/drv.lua` | SMC 板 LCD / 背光驱动（QLCD 320×240，SPI2，背光 GPIO13） |
@@ -177,6 +178,65 @@ disconnected: setStatus("断开, 自动重连") + dashClear("离线, 自动重�
 | `red` | `0xe0555a` | 高速红线 / 低电告警 |
 
 字体：`opposans_m_12/16/22` + `/luadb/JBM56.bin`（车速与档位字符）。
+
+---
+
+## `ntm/` NTM 主题（320×240）
+
+`ntm/` 是以 `minitemplate/` 为骨架实现的 NTM 主题（参考 MiOS-NTM-Theme-Design 的「熔岩 C1」配色与构图），
+业务层 `main.lua`、`wlanfuc.lua` 与模板保持一致，只替换 `ui.lua` 并附带独立预览/测试。详情见
+[`ntm/README.md`](./ntm/README.md)。
+
+![NTM 主题 Boost 状态](./ntm/preview/preview.png)
+
+阶段效果：`ntm/preview/preview_phases.png`（驻车 / D 档 / 低电 / Boost / 回收 / 离线）。
+
+### 界面与动效
+
+- **背景**：`#06070a` 近黑底 + 8 条 1px 纵向栅格；Boost 时上下各 8 段纯色块叠出能量带（`#661b12`→`#0d090b`）、栅格染橙红，底部 3px 亮线。
+- **顶栏**：左状态点 + 状态文字（`setSta`）；中 9 行纯色块叠成的梯形签 `READY`（橙）/ `PARK`（琥珀）/ `OFFLINE`（红）；右电压。
+- **左列**：`BATTERY` 22px 数字 + `%`、10 段琥珀电量条（`floor(电量/10)` 格亮）、`RANGE` 取整 km。
+- **中轴**：`JBM56` 三位固定格车速，前导 0 暗显（`#262729`），有效位 `#f4f4f2`，上覆 1px 扫描线；下方 `KM/H`。Boost 时数字下方出现 6 层同心圆角辉光胶囊与 `BOOST ACTIVE`。
+- **右列**：46×40 红/绿/蓝/琥珀方框档位字符 + 4 段 56° 旋转准星（车速越快转越快）+ 中文模式名；换档时边框/文字闪白 0.28s。
+- **底部**：24 段斜切功率条（每段 3 片错位 2px）；左下峰值、右下当前 kW；右下角 ODO 风格里程；回收时数字与功率条转绿。
+- **全部动效只用 LVGL 基础对象**（矩形、label、arc 的 `bg_color`/`bg_opa`/`opa_scale`），不依赖 canvas、渐变样式或图片；`preview/preview.html` 使用同一套坐标与配色，可点击阶段定格查看。
+- **固定配色无 `/theme`**：`ntm/index.html` 移除了不可用的「个性化」页签，其余配网/扫描/OTA/日志页沿用模板。
+
+### 档位与数值
+
+档位严格按文末「对应数值映射关系」：`0→A 助力推行/绿`、`1→E 节能模式/绿`、`2→D 通勤模式/蓝`、`3→S 运动模式/红`、`4+→X 自定义模式/红`；
+`locked=true` 时优先显示 `P 已锁车`（琥珀）+ 顶签 `PARK`；`gear` 缺失显示 `-`（灰）。
+
+`updateDash(info)` 字段处理：
+
+| 字段 | 处理 |
+|---|---|
+| `speed` | 0–999 km/h，指数缓动，3 位补零 |
+| `power` | 当前 kW 保留 1 位小数；正=驱动（Boost 时橙红），负=回收（绿）；条量程驱动 0–5000W / 回收 0–1500W |
+| `battery` | 百分比缓动；`<20%` 数字与亮格转红；缺失 `--` 且电量条全暗 |
+| `range` | 四舍五入整数 km |
+| `trip` | 右下角 `000012.3 km` 形式（8 位补零，前导 0 暗显）；`nbdash.info()` 无总里程，故明确用单次里程 |
+| `voltage` | 顶栏右侧 `NN.NV` |
+| `locked` / `gear` | 见上方档位映射 |
+| 可选 `peak_power` / `peak` | 外部峰值 W；缺省由 UI 统计本次在线期间最大正功率，`dashClear` 清零 |
+
+**Boost 判定**：平滑功率 `≥2000W` 进入、`≤1700W` 退出（回差防抖），锁车/离线强制退出；退出后峰值保留。
+`nbdash.info()` 不含的温度/天气/时钟/电流/骑行时长/总里程不在 NTM 仪表盘中显示。
+
+### 演示与测试
+
+```sh
+cd nbdash
+# 干跑测试
+python ntm/preview/_dryrun.py
+# 浏览器预览（直接打开 preview/preview.html 亦可）
+python -m http.server 8000 --bind 127.0.0.1
+# http://127.0.0.1:8000/ntm/preview/preview.html?t=41
+```
+
+- `preview/_dryrun.py`：本机运行 `ALL PASS: 93 项断言`，并完成 `preview/main.lua` 两轮 84s 回放（`log.error`/`log.warn` 均为 0）。
+- `preview/main.lua` 可与 `preview/preview.html` 同步回放：P 驻车 → A 助力 → E 节能 → D 通勤 → S 运动 → X Boost → S 高速 → D 回收 → E 低电 → 离线 → 恢复。
+- 尚未在真实 320×240 QLCD / 实车上目视验证；预览图由无头 Edge 导出，字体用 Bahnschrift/微软雅黑近似真机 `opposans_m_*` 与 `JBM56`。
 
 ---
 
