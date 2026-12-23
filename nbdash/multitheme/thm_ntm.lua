@@ -1227,14 +1227,25 @@ end
             end
             alive = false
             inst.alive = false
+            if lvgl and lvgl.anim_del then
+                for _, a in ipairs(animList) do
+                    if type(a) == "table" and a.var then
+                        pcall(lvgl.anim_del, a.var)
+                    end
+                end
+            end
             if lvgl and lvgl.obj_del then
                 pcall(lvgl.obj_del, root)
             end
             if lvgl and lvgl.anim_free then
-                for _, t in ipairs(animList) do
-                    pcall(lvgl.anim_free, t)
+                for _, a in ipairs(animList) do
+                    local t = type(a) == "table" and a.tpl or a
+                    if t then
+                        pcall(lvgl.anim_free, t)
+                    end
                 end
             end
+            animList = {}
         end,
     }
     return inst

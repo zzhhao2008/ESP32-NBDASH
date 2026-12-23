@@ -934,19 +934,45 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
 
   var scanFlow = false;
   var imgLoading = 0;
+  var pollTimer = null;
+  var pollFastUntil = 0;           // 刚配置/清除后的短时快刷窗口(配对反馈)
+  var POLL_FAST_MS = 1000;
+  var POLL_IDLE_MS = 10000;        // 未连接车辆: /info 每 10s 同步一次
+
+  function schedulePoll(ms) {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(function () { pollTimer = null; poll(); }, ms);
+  }
+
   function poll() {
-    if (scanFlow || document.hidden || imgLoading > 0) return; // 预览图片下载中: 让出连接给分块请求
+    if (scanFlow || document.hidden || imgLoading > 0) { // 预览图片下载中: 让出连接给分块请求
+      schedulePoll(POLL_FAST_MS);
+      return;
+    }
     return api("/info").then(function (j) {
-      if (j && j.code === 1) renderInfo(j.data);
-      else setConn({ connected: false });
-    }).catch(function () { setConn({ connected: false }); });
+      if (j && j.code === 1) {
+        var d = j.data || {};
+        renderInfo(d);
+        // 已连接(或就绪) → 1s 一次; 未连接车辆 → 10s 一次
+        var fast = !!(d.connected || d.ready) || Date.now() < pollFastUntil;
+        schedulePoll(fast ? POLL_FAST_MS : POLL_IDLE_MS);
+      } else {
+        setConn({ connected: false });
+        schedulePoll(Date.now() < pollFastUntil ? POLL_FAST_MS : POLL_IDLE_MS);
+      }
+    }).catch(function () {
+      setConn({ connected: false });
+      schedulePoll(Date.now() < pollFastUntil ? POLL_FAST_MS : POLL_IDLE_MS);
+    });
   }
   poll();
-  setInterval(poll, 1000);
-  // 「主题」页可见时轮询主题/预览状态(倒计时/预览自动结束)
-  setInterval(function () {
-    if (!$("tabTheme").hidden && !document.hidden) loadThemes();
-  }, 1000);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) {
+      pollFastUntil = Date.now() + 3000;
+      schedulePoll(50);
+    }
+  });
+  // 主题/预览状态不做秒级轮询: 只在进入主题页、点击操作或一次性的预览结束同步时读取
 
   /* ---------- 扫描 ---------- */
   var scanning = false;
@@ -1001,6 +1027,8 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
           toast(j.msg || "已开始连接", true);
           scanStatus("已选择 " + name + "，请到车上短按 P 键完成配对");
           renderCurDev({ name: name, mac: mac });
+          pollFastUntil = Date.now() + 30000;
+          schedulePoll(50);
         } else {
           toast((j && j.msg) || "设置失败", false);
         }
@@ -1099,6 +1127,8 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
       if (j && j.code === 1) {
         toast("已清除", true);
         renderCurDev({});
+        pollFastUntil = Date.now() + 5000;
+        schedulePoll(50);
       } else {
         toast((j && j.msg) || "操作失败", false);
       }
@@ -1128,6 +1158,20 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
    * ============================================================ */
   var themeStateData = null;
   var currentThemeCaps = { colors: true, images: true };
+  var previewSyncTimer = null;
+
+  // 预览结束后只做一次延迟同步(不是实时轮询), 用于去掉"预览中"标记
+  function schedulePreviewSync(leftSec) {
+    clearTimeout(previewSyncTimer);
+    previewSyncTimer = null;
+    if (leftSec === undefined || leftSec === null) return;
+    var ms = (Number(leftSec) + 2) * 1000;
+    if (!(ms > 0)) return;
+    previewSyncTimer = setTimeout(function () {
+      previewSyncTimer = null;
+      if (!$("tabTheme").hidden && !document.hidden) loadThemes();
+    }, ms);
+  }
 
   function themeCapsOf(id) {
     if (!themeStateData) return { colors: true, images: true };
@@ -1202,12 +1246,12 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
     var st = $("themePreviewState");
     if (pv) {
       st.hidden = false;
-      st.textContent = "正在预览 " + (pv.name || pv.id) + " · 剩余 " + pv.left + "s" +
-        (pv.phase ? " · " + pv.phase : "");
+      st.textContent = "正在预览 " + (pv.name || pv.id) + "（约 " + (pv.total || 34) + " 秒后自动结束）";
     } else {
       st.hidden = true;
       st.textContent = "";
     }
+    schedulePreviewSync(pv ? pv.left : null);
     applyCapsUI();
   }
 

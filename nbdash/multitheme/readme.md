@@ -21,7 +21,7 @@
 | `thm_def.lua` | 默认主题模块（uidesign，同上） |
 | `thm_demo.lua` | 共享虚拟遥测时间轴（34s 一轮），在线「一键预览」与离线 `previews/main.lua` 共用 |
 | `wlanfuc.lua` | AP + HTTP 配置服务：在原有接口上新增 `/themes`、`/setTheme`、`/previewTheme`，`/info` 附带当前主题与预览状态 |
-| `index.html` | 手机配置页：新增「主题」页签（主题卡片、应用主题、一键预览/停止、预览倒计时；NTM 下自动隐藏配色/图片设置） |
+| `index.html` | 手机配置页：新增「主题」页签（主题卡片、应用主题、一键预览/停止；不秒级轮询预览状态；NTM 下自动隐藏配色/图片设置） |
 | `previews/main.lua` | 离线演示入口：替换 `main.lua` 上电自动循环播放虚拟遥测（不连车/不配网），可用顶部 `THEME` 指定主题 |
 | `previews/_dryrun.py` | lupa + LVGL 桩干跑测试：启动/热切换/预览三主题全时间轴/HTTP 路由 |
 | `JBM96.bin` | NTM 车速数字字体（`thm_ntm.lua` 从 `/luadb/JBM96.bin` 加载，缺失回退 `opposans_m_22`） |
@@ -62,16 +62,17 @@
 - **持久化**：`fskv` key `ui_theme`，值为主题 id 字符串；写入失败会在接口提示，重启后回退默认主题。
 - **开机只加载选中的主题**：未选中的 `thm_*.lua` 不会被 `require`，节省 RAM；`ui.lua` 里的 `require "thm_xxx"` 必须保持字面量（不能拼变量或传路径）。
 - **运行时热切换**：旧实例 `destroy()` 会调用 LUATOS_NG 的 `lvgl.obj_del(root)` 释放控件树；主题内所有 `sys.taskInit` 补间和 `lv_anim` 回调都带 `alive` 守卫，销毁后自动空转退出。
-- **一键预览**：不改当前主题、不写 `ui_theme`；预览实例播放完（默认 34s）自动销毁恢复。
+- **一键预览**：不改当前主题、不写 `ui_theme`；预览实例以 `new({ preview = true })` 创建，播放完（默认 34s）自动销毁并恢复当前主题的最新状态。预览期间底层当前主题暂停接收遥测刷新（避免两套主题同时绘制），结束后由 `restoreState` 回放最新页面状态与遥测。
 
 ## 手机配置页
 
 打开 `http://192.168.4.1/` → **主题** 页签：
 
 - 顶部「主题方案」列出 NTM / APEX / 默认 三张卡片：当前主题高亮，固定配色主题带标签；
-- **一键预览**：`POST /previewTheme?id=xxx&sec=34`，设备屏幕临时播放虚拟遥测演示，网页显示剩余秒数与当前演示阶段，可点「停止预览」；
+- **一键预览**：`POST /previewTheme?id=xxx&sec=34`，设备屏幕临时播放虚拟遥测演示，可点「停止预览」。网页端**不实时轮询预览状态**：进入「主题」页、点击应用/预览/停止时读取一次 `/themes`，开始预览后仅挂一个一次性定时器在演示结束时同步一次，页面提示为静态的“约 34 秒后自动结束”。
 - **应用主题**：`POST /setTheme?id=xxx`，立即热切换并保存，网页自动刷新配色/图片卡片的可见性；
 - **个性化（配色方案 / 车辆图片 / 背景图片）**：仅当当前主题 `caps.colors` / `caps.images` 为 true 时显示（APEX 与默认主题）；NTM 固定配色时隐藏并显示提示。
+- **信息同步节奏**：网页 `/info` 轮询在**已连接车辆/就绪时 1 秒一次**；**未连接车辆时降为 10 秒一次**（点选车辆后的 30 秒配对窗口、清除配置后的 5 秒内仍保持快刷，避免配对提示迟滞）。`/themes`（主题列表/预览状态）**不做秒级轮询**：页面初始化、切到「主题」页、应用主题、开始/停止预览时各读取一次；预览启动后仅用一次性定时器在结束时补读一次，页面不实时刷新剩余秒数/演示阶段（接口本身仍返回实时 `preview` 字段供调试或其他前端使用）。
 
 ### 预览/演示时间轴（`thm_demo.lua`，34s 一轮）
 
@@ -202,7 +203,7 @@ return M
 | `destroy()` | **必须实现**：置 `alive=false`，停止/忽略动画回调，`lvgl.obj_del(root)`；若创建了 `lv_anim` 模板可 `lvgl.anim_free(tpl)` |
 | 可选 `uiImageInfo/Path/Save/Reset` | 支持 `/img`、`/upload` 时实现；不实现则 `ui.lua` 兜底返回 `false, "当前主题不支持自定义图片"` |
 | 可选 `uiThemeGet/Apply/Reset` | 支持 `/theme` 时实现；`uiThemeGet()` 返回 6 位 hex 字段表（`main.errColor()` 读 `red`）；不实现则 `ui.lua` 返回固定配色提示 |
-| 可选 `carFx(kind)` | 主题特有锁车/解锁场景接口（APEX/默认保留，供外部扩展调用） |
+| 可选 `carFx(kind)` | 主题特有锁车/解锁场景接口（APEX/默认保留，供外部扩展调用）。有场景补间任务的推荐主题在 `new(opts)` 读取 `opts.preview`：`true` 时跳过 `sys.wait` 补间和入场滑动，直接 `sceneSet` 目标场景，保证预览不依赖动画时序 |
 
 #### 动画 / 异步任务清理约定（热切换与预览必需）
 
@@ -223,7 +224,55 @@ lvgl.anim_set_exec_cb(tpl, function(_, v)
 end)
 ```
 
+除回调外的补间入口本身也要判 `alive`（避免销毁后补间闭包再用到已释放的 `lv_anim` 模板）：
+
+```lua
+return function(x0, x1, o0, o1, ms, path)
+    if not alive then return end
+    -- anim_set_values / anim_start ...
+end
+```
+
+`destroy()` 推荐顺序（现有 `thm_apex.lua` / `thm_def.lua` 已按此实现）：
+
+```lua
+destroy = function()
+    if not alive then return end
+    alive = false
+    inst.alive = false
+    -- ① 若主题用了 zbuff + lvgl.canvas_set_buffer：
+    --    LuatOS 的 canvas_set_buffer 会装上 _canvas_gc，删除对象时会
+    --    luat_heap_free(ext->dsc.data) 释放 zbuff 自己的缓冲；之后 Lua GC 回收 zbuff
+    --    会再 free 一次 → 堆损坏/内核崩溃。删除前先把 canvas 信号回调换成空函数！
+    if ui.cv and lvgl.obj_set_signal_cb then
+        pcall(lvgl.obj_set_signal_cb, ui.cv, noop)
+    end
+    -- ② 停掉各对象上运行中的 lv_anim 副本（binder 的 anim_del 会按 var 删除该对象全部动画）
+    for _, a in ipairs(animList) do
+        if a.var then pcall(lvgl.anim_del, a.var) end
+    end
+    -- ③ 整体删除控件树
+    pcall(lvgl.obj_del, root)
+    -- ④ 释放补间模板
+    for _, a in ipairs(animList) do
+        pcall(lvgl.anim_free, a.tpl or a)
+    end
+    animList = {}
+end
+```
+
+> ⚠️ **用 `zbuff` 当 LVGL canvas 缓冲的主题务必保留步骤 ①**：这是 LUATOS_NG `canvas_set_buffer` 绑定里 `_canvas_gc` 的坑，不处理时第一次热切换/预览销毁就可能破坏堆，之后加载字体或其他内存分配时随机崩溃（`StoreProhibited`）。同时 `obj_set_signal_cb` 不能传 `nil`（LVGL 删除对象时会直接调用 `signal_cb`），要传一个空的 Lua 函数。
+
 现有三个主题已是这种写法（`thm_*.lua` 顶部 `M.new` 内 `alive/animList` + `destroy`）。
+
+#### 预览模式约定（避免"预览卡在第一幕"）
+
+`uiThemePreview()` 创建预览实例时传入 `{ preview = true }`。新主题若包含锁车/解锁等场景动画，请按 `thm_apex.lua` / `thm_def.lua` 的写法处理：
+
+- `M.new(opts)` 读取 `local previewMode = type(opts) == "table" and opts.preview and true or false`；
+- 预览模式下 `dashShow(true)` 跳过入场滑动（直接把 `cont` 置 `(0,0)`、不透明 255），不要把控件留在动画起始的 0 透明度；
+- 场景切换（`carFx`）在预览模式下直接 `sceneSet(...)`，不要 `sys.taskInit`/`sys.wait` 播补间，也不置 `sceneBusy`；虚拟时间轴在 3s 就会切到仪表盘，不能等异步动画把场景"解锁"出来；
+- 没有任何场景状态的主题（如 `thm_ntm`）可忽略 `opts.preview`，只靠 `updateDash` + `uiTick` 即可。
 
 ### 2. 在 `ui.lua` 注册元数据 + 写死 `require` 分支
 
@@ -294,7 +343,9 @@ python previews/_dryrun.py          # 需要 python3 + pip install lupa
 
 - 尚未在真实 320×240 QLCD / 实车完成上板目视验证；`previews/_dryrun.py` 用 lupa + LVGL 桩验证 Lua 逻辑、参数与路由，不能替代真机验证。
 - `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua` 由原 `ui.lua` 机械改造为实例工厂，内部渲染逻辑与原工程一致；如原主题有问题需回到对应目录同步修复。
-- 多次「一键预览」会反复 `new()/destroy()` 主题实例，产生少量 Lua GC 垃圾（`zbuff`/闭包），由 LuatOS GC 回收；`lv_anim` 模板已在 `destroy()` 中 `anim_free`，运行中的动画副本靠 `alive` 守卫空转结束。若长期频繁预览担心内存碎片，建议在预览次数较多后重启或按需 `collectgarbage()`。
+- 多次「一键预览」会反复 `new()/destroy()` 主题实例，产生少量 Lua GC 垃圾（`zbuff`/闭包），由 LuatOS GC 回收；`destroy()` 会先按对象 `lvgl.anim_del(var)` 停掉运行中的动画副本、再 `obj_del(root)`、最后 `anim_free` 模板，任务/回调/补间入口均有 `alive` 守卫。若长期频繁预览担心内存碎片，建议在预览次数较多后重启或按需 `collectgarbage()`。
+- 预览/切换时的主题异常已用 `pcall` 隔离：预览初始化失败会立即销毁临时根容器并返回错误；`uiTick` 内预览或当前主题抛错只记日志/结束预览，不会让 `main.lua` 刷新循环退出（避免整屏停帧）。`setSta/setCfgSta/refreshCfg/configShow/dashShow/updateDash/dashClear` 转发也全部 `pcall` 保护，避免主题异常杀掉 `main.lua` 刷新任务。
+- 预览层出现后，`ui.lua` 的全局转发改为只缓存状态（页面/状态行/遥测），不再往被遮住的当前主题实例写入/重绘；预览结束时 `restoreState(当前实例)` 把缓存的最新状态补回，避免预览停在旧帧或底层恢复后不更新。
 - `require` 的字面量分支是硬约束：**新增/删除主题必须同步修改 `ui.lua` 的 `requireTheme()`，不能改为传文件路径**。
 - 主题热切换只在 `main.lua` 已启动的界面生命周期内安全；若运行中收到异常事件导致页面状态与 `ui.lua` 缓存不一致，可在手机「主题」页重新点一次「应用主题」重建目标主题。
 - 手机配置页的「个性化」配色预览面板沿用 APEX 旧版造型示意，仅作配色参考，不代表当前主题实际版式。

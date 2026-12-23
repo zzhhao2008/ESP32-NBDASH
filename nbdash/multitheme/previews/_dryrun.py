@@ -28,7 +28,7 @@ NOW = 0
 tasks = {}
 logCounts = {}
 logLines = {}
-OBJDEL, ANIMFREE, OBJS = 0, 0, {}
+OBJDEL, ANIMFREE, ANIMDEL, OBJS = 0, 0, 0, {}
 FILES = {}
 FSKV = {}
 
@@ -210,10 +210,27 @@ function lv.obj_set_style_local_line_width(o, part, st, v) styleSet(o, "lineWidt
 function lv.obj_set_style_local_line_color(o, part, st, v) styleSet(o, "lineColor", part, v, function(x) assert(type(x) == "number", "line_color") end) end
 function lv.obj_set_style_local_line_rounded(o, part, st, v) styleSet(o, "lineRounded", part, v, function(x) assert(type(x) == "boolean", "line_rounded") end) end
 
+local function descendsFrom(o, x)
+    local p = x.parent
+    while p do
+        if p == o then return true end
+        p = p.parent
+    end
+    return false
+end
 function lv.obj_del(o)
     assert(o and not o.deleted, "obj_del 对象无效或重复删除")
     o.deleted = true
     OBJDEL = OBJDEL + 1
+    -- 模拟 LuatOS canvas_set_buffer 安装的 _canvas_gc: 删除对象时若未替换信号回调,
+    -- 会提前 free zbuff 缓冲(与 Lua zbuff GC 双重释放)
+    for _, x in ipairs(OBJS) do
+        if x.kind == "canvas" and x.bufOwnedByGc and not x.sigCbReplaced
+            and (x == o or descendsFrom(o, x)) then
+            DOUBLEFREE = (DOUBLEFREE or 0) + 1
+            x.bufOwnedByGc = false
+        end
+    end
 end
 
 function lv.label_set_text(o, s)
@@ -236,6 +253,12 @@ function lv.bar_set_value(o, v, anim) assert(o and o.kind == "bar" and not o.del
 function lv.canvas_set_buffer(cv, buf, w, h, fmt)
     assert(cv and cv.kind == "canvas"); assert(buf ~= nil); assertInt(w); assertInt(h); assertInt(fmt)
     cv.buf, cv.cw, cv.ch = buf, w, h
+    cv.bufOwnedByGc = true -- LuatOS _canvas_gc 会释放 ext->dsc.data
+end
+function lv.obj_set_signal_cb(o, fn)
+    assert(o and not o.deleted, "signal_cb 对象无效")
+    assert(type(fn) == "function", "signal_cb 需函数(传 nil 会令 obj_del_core 空指针崩溃)")
+    o.sigCbReplaced = true
 end
 function lv.canvas_draw_line(cv, pts, cnt, dsc)
     assert(cv and cv.kind == "canvas" and not cv.deleted, "canvas 为 nil")
@@ -272,6 +295,11 @@ lv.qrcode_update = function(q, txt) assert(q and q.qr); assert(type(txt) == "str
 lv.anim_create = function() return { tpl = true, freed = false } end
 lv.anim_free = function(t)
     if t and t.tpl and not t.freed then t.freed = true; ANIMFREE = ANIMFREE + 1 end
+end
+lv.anim_del = function(v)
+    assert(v ~= nil, "anim_del var 为 nil")
+    ANIMDEL = (ANIMDEL or 0) + 1
+    return true
 end
 lv.anim_set_var = function(t, v) t.var = v; assert(v ~= nil) end
 lv.anim_set_exec_cb = function(t, fn) assert(type(fn) == "function"); t.exec = fn end
@@ -456,7 +484,8 @@ assert(ok3 == true and uiThemeCurrent() == "def" and FSKV.ui_theme == "def", "�
 assert(dashVisible() == true, "def 恢复仪表页")
 stepFrame(60)
 noLogErr("B")
-print("  PASS 热切换/持久化/配色图片能力/页面恢复, obj_del=" .. OBJDEL)
+assert((DOUBLEFREE or 0) == 0, "canvas 删除前未解除 _canvas_gc → zbuff 双重释放")
+print("  PASS 热切换/持久化/配色图片能力/页面恢复, obj_del=" .. OBJDEL .. " anim_del=" .. ANIMDEL)
 """
 
 TEST_C = r"""
@@ -467,6 +496,8 @@ updateDash(info({ speed = 25, power = 400, battery = 70 }))
 setSta("在线")
 local activeBefore = uiThemeCurrent()
 for _, id in ipairs({ "ntm", "apex", "def" }) do
+    local taskBefore = #tasks
+    local baseN = #OBJS
     local ok, msg = uiThemePreview(id)
     assert(ok == true, "预览 " .. id .. " 启动失败: " .. tostring(msg))
     local st = uiThemePreviewStatus()
@@ -478,10 +509,28 @@ for _, id in ipairs({ "ntm", "apex", "def" }) do
     while uiThemePreviewStatus() ~= nil and frames < 1300 do
         stepFrame(1)
         frames = frames + 1
+        -- 3s 进入解锁场景: APEX/默认应立即从锁车画面切到仪表盘(不等补间任务)
+        if frames == 115 and id ~= "ntm" then
+            local seen = {}
+            for i = baseN + 1, #OBJS do
+                local o = OBJS[i]
+                if o.kind == "label" and not o.deleted and o.text ~= "" then
+                    local p, vis = o.parent, true
+                    while p do
+                        if p.hidden then vis = false; break end
+                        p = p.parent
+                    end
+                    if vis then seen[o.text] = true end
+                end
+            end
+            assert(seen["待机"], "预览 " .. id .. " 3.45s 仍在锁车画面, 未切到仪表盘")
+            assert(not seen["已锁车"], "预览 " .. id .. " 锁车层应已隐藏")
+        end
     end
     assert(uiThemePreviewStatus() == nil, "预览应自动结束: " .. id)
     assert(OBJDEL > beforeDel, "预览结束应销毁临时根容器: " .. id)
     assert(frames >= 1100 and frames <= 1200, "34s 预览帧数异常: " .. frames)
+    assert(#tasks == taskBefore, "预览不应创建补间任务(预览模式应直接切场景): " .. id)
 end
 noLogErr("C1")
 
@@ -510,7 +559,8 @@ stepFrame(170)
 assert(uiThemePreviewStatus() == nil and cfgVisible() == true and dashVisible() == false,
     "预览结束恢复配置页")
 noLogErr("C2")
-print("  PASS 预览三主题全时间轴/停止/同款/配置页恢复, obj_del=" .. OBJDEL .. " anim_free=" .. ANIMFREE)
+assert((DOUBLEFREE or 0) == 0, "预览销毁 canvas 未解除 _canvas_gc → zbuff 双重释放")
+print("  PASS 预览三主题全时间轴/停止/同款/配置页恢复, obj_del=" .. OBJDEL .. " anim_free=" .. ANIMFREE .. " anim_del=" .. ANIMDEL)
 """
 
 TEST_D = r"""

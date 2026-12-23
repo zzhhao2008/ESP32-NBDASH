@@ -19,6 +19,9 @@ local F = {
 }
 F.jbm56 = lvgl.font_load("/luadb/JBM56.bin") or F.z22
 
+-- 空信号回调: 删除 canvas 前替换 LuatOS 的 _canvas_gc(见 destroy 注释)
+local function noop() end
+
 function M.new(opts)
     -- 每个实例自建全屏根容器：所有控件挂它下面，切换/预览结束可整体销毁
     local root = lvgl.cont_create(lvgl.scr_act(), nil)
@@ -32,6 +35,9 @@ function M.new(opts)
     local ui = { root = root, elems = {} }
     local alive = true
     local animList = {}
+    -- 预览模式: 不播锁车/解锁补间与入场滑动，场景直接切换(预览由虚拟时间轴驱动，
+    -- 不依赖 sys.wait 任务/动画模板，避免底层动画时序或模板问题把预览卡在第一幕)
+    local previewMode = type(opts) == "table" and opts.preview and true or false
 
 ------------------------------------------------------------
 -- 配色 / 字体
@@ -560,7 +566,7 @@ end
 ------------------------------------------------------------
 local function mkSlider(obj)
     local tpl = lvgl.anim_create()
-    animList[#animList + 1] = tpl
+    animList[#animList + 1] = { tpl = tpl, var = obj }
     local st = { x0 = 0, x1 = 0 }
     lvgl.anim_set_var(tpl, obj)
     lvgl.anim_set_exec_cb(tpl, function(_, v)
@@ -571,6 +577,7 @@ local function mkSlider(obj)
             math.floor(255 * t + 0.5))
     end)
     return function(from, to, ms)
+        if not alive then return end
         st.x0, st.x1 = from, to
         lvgl.obj_set_pos(obj, from, 0)
         lvgl.obj_set_style_local_opa_scale(obj, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
@@ -584,7 +591,7 @@ end
 -- 通用"横移 + 透明度"补间(车辆进出用): 返回 run(x0, x1, o0, o1, ms, path)
 local function mkTween(obj, y)
     local tpl = lvgl.anim_create()
-    animList[#animList + 1] = tpl
+    animList[#animList + 1] = { tpl = tpl, var = obj }
     local st = { x0 = 0, x1 = 0, o0 = 0, o1 = 0 }
     lvgl.anim_set_var(tpl, obj)
     lvgl.anim_set_exec_cb(tpl, function(_, v)
@@ -595,6 +602,7 @@ local function mkTween(obj, y)
             math.floor(st.o0 + (st.o1 - st.o0) * t + 0.5))
     end)
     return function(x0, x1, o0, o1, ms, path)
+        if not alive then return end
         st.x0, st.x1, st.o0, st.o1 = x0, x1, o0, o1
         lvgl.obj_set_pos(obj, x0, y)
         lvgl.obj_set_style_local_opa_scale(obj, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, o0)
@@ -907,6 +915,7 @@ end
 -- 锁车: 仪表淡出 → 小锁在正中浮现 → 小锁滑到左侧 + 车辆从右侧进场
 local function playLock()
     sys.taskInit(function()
+        if not alive then return end
         if g.scene == "dash" then
             ui.dashFade(0, 0, 255, 0, DASH_FADE_MS) -- 仪表整体淡出
             sys.wait(DASH_FADE_MS + 30)
@@ -934,6 +943,7 @@ end
 -- 解锁: 车辆原路退出 + 小锁滑到正中后消失 → 仪表淡入
 local function playUnlock()
     sys.taskInit(function()
+        if not alive then return end
         g.scene = "dash" -- 提前置位: uiTick 立刻恢复仪表刷新, 淡入时数值已是最新
         lvgl.obj_set_hidden(ui.car, false)
         ui.carRun(CAR_X, CAR_OFF_X, 255, 0, CAR_OUT_MS) -- ① 车辆退出
@@ -963,12 +973,22 @@ end
 
 -- 对外入口: 切到锁车画面 / 回仪表画面(动画未播完时忽略新请求, 避免来回抽搐)
 local function carFx(kind)
-    if not g.on or g.sceneBusy or ui.car == nil then
+    if not g.on or ui.car == nil then
         return false
     end
     local locked = (kind == "lock")
     if (g.scene == "lock") == locked then
         return false -- 已经是这一幕
+    end
+    if previewMode then
+        -- 预览模式: 直接切场景(不建 sys.wait 补间任务、不置 sceneBusy)
+        g.sceneBusy = false
+        g.lockKnown = true
+        sceneSet(locked and "lock" or "dash")
+        return true
+    end
+    if g.sceneBusy then
+        return false
     end
     g.sceneBusy = true
     if locked then
@@ -1000,7 +1020,12 @@ local function dashShow(on)
         parts = {}
         g.fxAcc = 0
         if not was then
-            ui.contSlide(56, 0, 520) -- 从右侧滑入 + 淡入
+            if previewMode then
+                lvgl.obj_set_pos(ui.cont, 0, 0)
+                lvgl.obj_set_style_local_opa_scale(ui.cont, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+            else
+                ui.contSlide(56, 0, 520) -- 从右侧滑入 + 淡入
+            end
             -- 场景: 已知状态直接落位(从配置页回来不用再演一遍);
             -- 未知(刚开机)先摆锁车画面, 等第一份遥测决定"解锁亮仪表"还是"继续锁着"
             if g.lockKnown then
@@ -1657,14 +1682,35 @@ end
             end
             alive = false
             inst.alive = false
+            -- 关键: LuatOS 的 canvas_set_buffer 会给 canvas 装上 _canvas_gc,
+            -- 删除对象(LV_SIGNAL_CLEANUP)时 luat_heap_free(ext->dsc.data) 释放的正是
+            -- zbuff 自己的缓冲; 之后 Lua GC 回收 zbuff 会再 free 一次 → 堆损坏/崩溃。
+            -- 删除前把 canvas 信号回调换成空函数, 让缓冲只由 zbuff 的 GC 释放。
+            if ui.cv and lvgl and lvgl.obj_set_signal_cb then
+                pcall(lvgl.obj_set_signal_cb, ui.cv, noop)
+            end
+            -- 先停掉各对象上仍在运行的动画副本(否则动画还会用已删除的对象回调)
+            if lvgl and lvgl.anim_del then
+                for _, a in ipairs(animList) do
+                    if type(a) == "table" and a.var then
+                        pcall(lvgl.anim_del, a.var)
+                    end
+                end
+            end
+            -- 整体删除控件树
             if lvgl and lvgl.obj_del then
                 pcall(lvgl.obj_del, root)
             end
+            -- 释放常驻动画模板(任务入口/等待后/补间入口均检查 alive, 不会再用到已释放模板)
             if lvgl and lvgl.anim_free then
-                for _, t in ipairs(animList) do
-                    pcall(lvgl.anim_free, t)
+                for _, a in ipairs(animList) do
+                    local t = type(a) == "table" and a.tpl or a
+                    if t then
+                        pcall(lvgl.anim_free, t)
+                    end
                 end
             end
+            animList = {}
         end,
     }
     return inst

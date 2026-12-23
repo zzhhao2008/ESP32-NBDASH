@@ -123,12 +123,12 @@ local function savedThemeId()
     return DEFAULT_THEME
 end
 
-local function buildInstance(id)
+local function buildInstance(id, opts)
     local mod = requireTheme(id)
     if type(mod) ~= "table" or type(mod.new) ~= "function" then
         return nil, nil, "主题模块无效"
     end
-    local ok, inst = pcall(mod.new, {})
+    local ok, inst = pcall(mod.new, type(opts) == "table" and opts or {})
     if not ok or type(inst) ~= "table" then
         log.error("nbdash", "创建主题实例失败", id, tostring(inst))
         return nil, mod, tostring(inst)
@@ -178,6 +178,14 @@ local function stopPreview(reason)
     S.preview = nil
     if p.inst and p.inst.destroy then
         pcall(p.inst.destroy)
+    end
+    -- 预览期间底层主题暂停了刷新；移除预览覆盖层后把缓存的页面/状态/遥测补回，
+    -- 否则底层会停在进入预览前的那一帧（看起来也像"卡住"）。
+    if S.inst then
+        local ok, err = pcall(restoreState, S.inst)
+        if not ok then
+            log.warn("nbdash", "预览结束后恢复主题状态失败", tostring(err))
+        end
     end
     log.info("nbdash", "主题预览结束", tostring(p.id), tostring(reason or ""))
     return true
@@ -232,22 +240,31 @@ end
 function setSta(txt, color)
     S.staTxt = tostring(txt or "")
     S.staCol = color
-    if S.inst and S.inst.setSta then
-        S.inst.setSta(txt, color)
+    if S.inst and not S.preview and S.inst.setSta then
+        local ok, err = pcall(S.inst.setSta, txt, color)
+        if not ok then
+            log.warn("nbdash", "主题 setSta 出错", tostring(err))
+        end
     end
 end
 
 function setCfgSta(txt, color)
     S.cfgTxt = tostring(txt or "")
     S.cfgCol = color
-    if S.inst and S.inst.setCfgSta then
-        S.inst.setCfgSta(txt, color)
+    if S.inst and not S.preview and S.inst.setCfgSta then
+        local ok, err = pcall(S.inst.setCfgSta, txt, color)
+        if not ok then
+            log.warn("nbdash", "主题 setCfgSta 出错", tostring(err))
+        end
     end
 end
 
 function refreshCfg()
-    if S.inst and S.inst.refreshCfg then
-        S.inst.refreshCfg()
+    if S.inst and not S.preview and S.inst.refreshCfg then
+        local ok, err = pcall(S.inst.refreshCfg)
+        if not ok then
+            log.warn("nbdash", "主题 refreshCfg 出错", tostring(err))
+        end
     end
 end
 
@@ -258,8 +275,11 @@ function configShow(on)
     elseif S.page == "cfg" then
         S.page = "none"
     end
-    if S.inst and S.inst.configShow then
-        S.inst.configShow(on)
+    if S.inst and not S.preview and S.inst.configShow then
+        local ok, err = pcall(S.inst.configShow, on)
+        if not ok then
+            log.warn("nbdash", "主题 configShow 出错", tostring(err))
+        end
     end
 end
 
@@ -277,8 +297,11 @@ function dashShow(on)
     elseif S.page == "dash" then
         S.page = "none"
     end
-    if S.inst and S.inst.dashShow then
-        S.inst.dashShow(on)
+    if S.inst and not S.preview and S.inst.dashShow then
+        local ok, err = pcall(S.inst.dashShow, on)
+        if not ok then
+            log.warn("nbdash", "主题 dashShow 出错", tostring(err))
+        end
     end
 end
 
@@ -296,8 +319,12 @@ function updateDash(info)
     local cp = copyInfo(info)
     S.dashInfo = cp
     S.cleared = false
-    if S.inst and S.inst.updateDash then
-        S.inst.updateDash(cp)
+    -- 预览覆盖层显示期间，底层主题不再刷新(否则两套主题同时绘制，耗时翻倍)
+    if S.inst and not S.preview and S.inst.updateDash then
+        local ok, err = pcall(S.inst.updateDash, cp)
+        if not ok then
+            log.warn("nbdash", "主题 updateDash 出错", tostring(err))
+        end
     end
 end
 
@@ -306,18 +333,30 @@ function dashClear(msg, color)
     S.clearMsg = msg or "离线"
     S.clearCol = color
     S.dashInfo = nil
-    if S.inst and S.inst.dashClear then
-        S.inst.dashClear(msg, color)
+    if S.inst and not S.preview and S.inst.dashClear then
+        local ok, err = pcall(S.inst.dashClear, msg, color)
+        if not ok then
+            log.warn("nbdash", "主题 dashClear 出错", tostring(err))
+        end
     end
 end
 
 function uiTick(dt)
+    dt = tonumber(dt) or 0
     if S.preview then
-        previewAdvance(tonumber(dt) or 0)
+        local ok, err = pcall(previewAdvance, dt)
+        if not ok then
+            -- 预览主题内部抛错时只结束预览并清理临时根容器，不能让 main 刷新循环退出
+            log.error("nbdash", "主题预览运行出错, 已停止预览", tostring(err))
+            stopPreview("error")
+        end
         return
     end
     if S.inst and S.inst.uiTick then
-        S.inst.uiTick(dt)
+        local ok, err = pcall(S.inst.uiTick, dt)
+        if not ok then
+            log.error("nbdash", "主题 uiTick 出错", tostring(S.id), tostring(err))
+        end
     end
 end
 
@@ -513,7 +552,7 @@ function uiThemePreview(id, sec)
         return false, "未知主题: " .. tostring(id)
     end
     stopPreview("replace")
-    local inst = buildInstance(id)
+    local inst = buildInstance(id, { preview = true })
     if not inst then
         return false, "主题加载失败"
     end
@@ -523,13 +562,21 @@ function uiThemePreview(id, sec)
     elseif dur > 120 then
         dur = 120
     end
-    -- 预览实例初始化：隐藏配置页、显示仪表并喂第 0 秒快照
-    if inst.configShow then inst.configShow(false) end
-    if inst.setSta then inst.setSta("在线") end
-    if inst.dashShow then inst.dashShow(true) end
-    local info0 = DEMO.snap(0)
-    if info0 and inst.updateDash then
-        inst.updateDash(info0)
+    -- 预览实例初始化：按正常开机顺序先藏后显(触发入场与场景逻辑)、喂第 0 秒快照
+    local initOk, initErr = pcall(function()
+        if inst.configShow then inst.configShow(false) end
+        if inst.dashShow then inst.dashShow(false) end
+        if inst.setSta then inst.setSta("在线") end
+        if inst.dashShow then inst.dashShow(true) end
+        local info0 = DEMO.snap(0)
+        if info0 and inst.updateDash then
+            inst.updateDash(info0)
+        end
+    end)
+    if not initOk then
+        log.error("nbdash", "预览主题初始化失败", tostring(id), tostring(initErr))
+        if inst.destroy then pcall(inst.destroy) end
+        return false, "预览初始化失败: " .. tostring(initErr)
     end
     local ph0 = DEMO.phase(0)
     S.preview = {
