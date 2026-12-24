@@ -3,12 +3,13 @@
 --   由 multitheme/ui.lua 通过写死的 require "thm_pure" 加载。
 --   只显示：车速 / 功率 / 连接状态；固定配色，不支持自定义配色与图片。
 --
---   性能版（无 canvas）：
---     车速主弧  : LVGL arc（半径 94 / 线宽 8 / 280°）+ 2 层宽线辉光 arc
---     功率弧    : LVGL arc ×3（底弧 + 驱动填充 + 回收填充，arc_set_angles 直接设角度）
---     周围刻度点: 9 颗原生 LED（颜色缓存，仅点亮集合/分级变化时更新）
+--   性能版（无 canvas，仅 3 个原生 arc）：
+--     主弧    : 1 个 arc —— 背景弧=280° 轨道，指示弧=进度（单对象双段）
+--     辉光    : 1 个 arc（22px 低透明度，透明度固定不逐帧改样式）
+--     功率弧  : 1 个 arc —— 背景弧=底部 58°→122° 轨道，指示弧按驱动/回收动态设角度
+--     刻度点  : 9 颗原生 LED（颜色缓存，仅点亮集合/分级变化时更新）
 --     引导珠/心跳: 原生 LED ×4（移动/亮度呼吸）
---     速度线粒子: 10 个轻量圆角小方块（不再整屏清画布）
+--     速度线粒子: 10 个轻量圆角小方块（不再整屏重画）
 --   每个实例独立持有控件树与状态，destroy() 整体清理。
 ------------------------------------------------------------
 local M = {
@@ -49,7 +50,6 @@ local C = {
     bg       = 0x04070b,   -- 墨黑底
     track    = 0x17232e,   -- 轨道
     trackDim = 0x101922,   -- 离线轨道
-    redtrack = 0x3b1a22,   -- 红线区底槽
     text     = 0xf4f9fc,   -- 冷白数字
     sub      = 0xb9c7d2,   -- 自检/次级文字
     dim      = 0x7b8c9b,   -- 单位/零值
@@ -78,7 +78,7 @@ F.spd = lvgl.font_load("/luadb/JBM96.bin") or F.z22
 ------------------------------------------------------------
 local W, H = 320, 240
 local CX, CY = 160, 128             -- 仪表圆心（较旧版下移并放大）
-local R, RING_W = 94, 8             -- 主弧半径 94（旧 84）/ 线宽 8
+local R, RING_W = 94, 8             -- 主弧中心半径 94 / 线宽 8
 local ARC_SZ = 2 * (R + RING_W / 2) -- 196
 local ARC_X, ARC_Y = CX - ARC_SZ / 2, CY - ARC_SZ / 2 -- 62, 30
 local A0, A_END = 130, 50           -- 主弧 130°→50°(顺时针, 280°)
@@ -94,11 +94,11 @@ local BOOT_MS = 680
 local BLINK_HZ = 3.5
 local ACCEL_BOOST, POWER_BOOST = 2.5, 2000 -- 急加速(km/h/s) / 大功率(W) → Boost
 
--- 辉光弧：2 层宽线宽低透明度弧（垫在主弧之下；尺寸 = 2*(R + w/2)）
-local GLOWS = {
-    { w = 24, size = 212, x = 54, y = 22, opa = 20 },
-    { w = 12, size = 200, x = 60, y = 28, opa = 52 },
-}
+-- 辉光弧：单层 22px 宽线低透明度弧（垫在主弧之下，透明度固定）
+local GLOW_W = 22
+local GLOW_SZ = 2 * (R + GLOW_W / 2) -- 210
+local GLOW_X, GLOW_Y = CX - GLOW_SZ / 2, CY - GLOW_SZ / 2 -- 55, 23
+local GLOW_OPA = 26
 
 -- 周围刻度 LED：9 颗（每 10km/h 一颗，r=103）
 local TICK_LED = 8
@@ -126,6 +126,9 @@ local PWR_PRE_X = 121
 local HB_LED = 10
 local TIP_LED = 9
 local PTIP_LED = 7
+
+local PWR_ZERO_COL = mix(C.track, C.dim, 0.46)
+local PWR_ZERO_DIM = mix(C.track, C.dim, 0.18)
 
 local function polar(r, deg)
     local a = math.rad(deg)
@@ -345,20 +348,24 @@ function M.new(opts)
         return o
     end
 
-    -- 弧: 背景弧透明, 用指示弧(value=100 即整段)着色, 仅保留 line 样式
-    local function mkArc(parent, x, y, size, w, bgStart, bgEnd, value, color)
+    -- 弧：背景弧 = 轨道（BG 部分 line_* 样式），指示弧 = 进度（INDIC 部分）
+    --   只有一个 arc 对象、两次绘制；bgOpa=0 时跳过背景弧（辉光弧用）
+    local function mkArcWide(parent, x, y, size, w, bgStart, bgEnd,
+                             bgCol, bgOpa, indCol, indOpa, bgRound, indRound)
         local a = lvgl.arc_create(parent, nil)
         lvgl.obj_set_size(a, size, size)
         lvgl.obj_set_pos(a, x, y)
         lvgl.arc_set_bg_angles(a, bgStart, bgEnd)
-        lvgl.arc_set_range(a, 0, 100)
-        lvgl.arc_set_value(a, value)
         lvgl.obj_set_style_local_bg_opa(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, lvgl.OPA_TRANSP)
         lvgl.obj_set_style_local_border_width(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, 0)
         lvgl.obj_set_style_local_line_width(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, w)
+        lvgl.obj_set_style_local_line_color(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, lvgl.color_hex(bgCol))
+        lvgl.obj_set_style_local_line_opa(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, bgOpa)
+        lvgl.obj_set_style_local_line_rounded(a, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT, bgRound)
         lvgl.obj_set_style_local_line_width(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, w)
-        lvgl.obj_set_style_local_line_color(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(color))
-        lvgl.obj_set_style_local_line_rounded(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, true)
+        lvgl.obj_set_style_local_line_color(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, lvgl.color_hex(indCol))
+        lvgl.obj_set_style_local_line_opa(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, indOpa)
+        lvgl.obj_set_style_local_line_rounded(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, indRound)
         return a
     end
 
@@ -602,51 +609,45 @@ function M.new(opts)
             }
         end
 
-        -- ② 弧后辉光（2 层宽线宽低透明度 arc，垫在主弧下）
-        ui.glow = {}
-        for i = 1, #GLOWS do
-            local gl = GLOWS[i]
-            local a = mkArc(dash, gl.x, gl.y, gl.size, gl.w, A0, A_END, 0, C.accent)
-            lvgl.obj_set_hidden(a, true)
-            lvgl.obj_set_style_local_line_opa(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, 0)
-            ui.glow[i] = a
-        end
+        -- ② 弧后辉光（单层宽线低透明度 arc，垫在主弧下；背景弧关闭）
+        ui.halo = mkArcWide(dash, GLOW_X, GLOW_Y, GLOW_SZ, GLOW_W, A0, A_END,
+            C.accent, 0, C.accent, GLOW_OPA, false, false)
+        lvgl.arc_set_range(ui.halo, 0, 100)
+        lvgl.arc_set_value(ui.halo, 0)
+        lvgl.obj_set_hidden(ui.halo, true)
 
-        -- ③ 速度主弧：轨道 → 红线区 → 进度
-        ui.trk = mkArc(dash, ARC_X, ARC_Y, ARC_SZ, RING_W, A0, A_END, 100, C.track)
-        local redA0 = A0 + SWEEP * REDLINE / SPD_MAX -- 347°
-        ui.rl = mkArc(dash, ARC_X, ARC_Y, ARC_SZ, RING_W, redA0, A_END, 100, C.redtrack)
-        ui.arc = mkArc(dash, ARC_X, ARC_Y, ARC_SZ, RING_W, A0, A_END, 0, C.accent)
-        lvgl.obj_set_hidden(ui.arc, true)
+        -- ③ 速度主弧（1 个 arc：BG=280° 轨道，INDIC=进度）
+        ui.arc = mkArcWide(dash, ARC_X, ARC_Y, ARC_SZ, RING_W, A0, A_END,
+            C.track, 255, C.accent, 255, true, true)
+        lvgl.arc_set_range(ui.arc, 0, 100)
+        lvgl.arc_set_value(ui.arc, 0)
 
-        -- ④ 功率弧：原生 arc 组件（底弧 + 驱动弧 + 回收弧）
-        ui.pwrTrk = mkArc(dash, PWR_X, PWR_ARC_Y, PWR_SZ, PWR_W, PWR_A0, PWR_A1, 100, C.track)
-        ui.pwrD = mkArc(dash, PWR_X, PWR_ARC_Y, PWR_SZ, PWR_W, PWR_A0, PWR_A1, 100, C.orange)
-        lvgl.obj_set_hidden(ui.pwrD, true)
-        ui.pwrR = mkArc(dash, PWR_X, PWR_ARC_Y, PWR_SZ, PWR_W, PWR_A0, PWR_A1, 100, C.green)
-        lvgl.obj_set_hidden(ui.pwrR, true)
+        -- ④ 功率弧（1 个 arc：BG=底部 64° 轨道，INDIC 由 arc_set_angles 动态设）
+        ui.pwr = mkArcWide(dash, PWR_X, PWR_ARC_Y, PWR_SZ, PWR_W, PWR_A0, PWR_A1,
+            C.track, 255, C.orange, 255, true, true)
+        lvgl.arc_set_angles(ui.pwr, PWR_MID, PWR_MID)
         -- 零点(90°)标记小圆点
         local zx, zy = polar(R, PWR_MID)
         ui.pwrZero = mkBox(dash, math.floor(zx - 2 + 0.5), math.floor(zy - 2 + 0.5), 4, 4, 2,
-            mix(C.track, C.dim, 0.46))
+            PWR_ZERO_COL)
 
         -- ⑤ 周围刻度 LED ×9（每 10 km/h 一颗）
         ui.ticks = {}
         for i = 1, #TICK_DEFS do
             local td = TICK_DEFS[i]
-            ui.ticks[i] = mkLed(dash, TICK_LED, 7, C.track, td.x, td.y)
+            ui.ticks[i] = mkLed(dash, TICK_LED, 4, C.track, td.x, td.y)
         end
 
         -- ⑥ 引导珠 / 心跳 LED
         local tipCol = mix(C.accent, 0xffffff, 0.35)
-        ui.tip = mkLed(dash, TIP_LED, 9, tipCol, 0, 0)
+        ui.tip = mkLed(dash, TIP_LED, 4, tipCol, 0, 0)
         lvgl.obj_set_hidden(ui.tip, true)
-        ui.pwrTipD = mkLed(dash, PTIP_LED, 8, mix(C.orange, 0xffffff, 0.35), 0, 0)
+        ui.pwrTipD = mkLed(dash, PTIP_LED, 4, mix(C.orange, 0xffffff, 0.35), 0, 0)
         lvgl.obj_set_hidden(ui.pwrTipD, true)
-        ui.pwrTipR = mkLed(dash, PTIP_LED, 8, mix(C.green, 0xffffff, 0.35), 0, 0)
+        ui.pwrTipR = mkLed(dash, PTIP_LED, 4, mix(C.green, 0xffffff, 0.35), 0, 0)
         lvgl.obj_set_hidden(ui.pwrTipR, true)
         local hx, hy = polar(R, A0)
-        ui.hb = mkLed(dash, HB_LED, 12, C.accent,
+        ui.hb = mkLed(dash, HB_LED, 5, C.accent,
             math.floor(hx - HB_LED / 2 + 0.5), math.floor(hy - HB_LED / 2 + 0.5))
         lvgl.obj_set_hidden(ui.hb, true)
 
@@ -738,45 +739,63 @@ function M.new(opts)
             return
         end
         g.staleDirty = false
-        if ui.trk == nil then
+        if ui.arc == nil then
             return
         end
-        -- 主弧：轨道压暗，隐藏红线区/进度/辉光
-        lvgl.obj_set_style_local_line_color(ui.trk, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+        -- 主弧：轨道压暗、进度归零、隐藏辉光
+        lvgl.obj_set_style_local_line_color(ui.arc, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT,
             lvgl.color_hex(C.trackDim))
-        lvgl.obj_set_hidden(ui.rl, true)
-        lvgl.obj_set_hidden(ui.arc, true)
+        rc.arcBg = C.trackDim
         lvgl.arc_set_value(ui.arc, 0)
-        for i = 1, #ui.glow do
-            lvgl.obj_set_hidden(ui.glow[i], true)
-        end
-        -- 功率弧：底弧压暗，隐藏填充弧与引导珠
-        lvgl.obj_set_style_local_line_color(ui.pwrTrk, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+        rc.arcVal = 0
+        lvgl.obj_set_hidden(ui.halo, true)
+        rc.haloHide = true
+        -- 功率弧：轨道压暗、指示弧收回到零点
+        lvgl.obj_set_style_local_line_color(ui.pwr, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT,
             lvgl.color_hex(C.trackDim))
-        lvgl.obj_set_hidden(ui.pwrD, true)
-        lvgl.obj_set_hidden(ui.pwrR, true)
+        rc.pwrBg = C.trackDim
+        lvgl.arc_set_angles(ui.pwr, PWR_MID, PWR_MID)
+        rc.pwrA0, rc.pwrA1 = PWR_MID, PWR_MID
+        setBgColor(ui.pwrZero, PWR_ZERO_DIM)
+        rc.zeroCol = PWR_ZERO_DIM
         lvgl.obj_set_hidden(ui.pwrTipD, true)
+        rc.pwrTipDHide = true
         lvgl.obj_set_hidden(ui.pwrTipR, true)
-        setBgColor(ui.pwrZero, mix(C.track, C.dim, 0.18))
+        rc.pwrTipRHide = true
         -- 刻度 LED 全部压暗；隐藏心跳/速度引导珠/粒子
         renderTickLeds(0, C.dim, false, false, true)
         lvgl.obj_set_hidden(ui.hb, true)
+        rc.hbHide = true
         lvgl.obj_set_hidden(ui.tip, true)
+        rc.tipHide = true
+        rc.tipDeg = nil
         hideParticles()
         -- 车速：--
         lvgl.label_set_text(ui.spdGhost, "")
+        rc.spdGhost = ""
         lvgl.label_set_text(ui.spdAct, "--")
+        rc.spdAct = "--"
         alignTL(ui.spdAct, SPD_X, SPD_Y)
+        rc.spdActX = SPD_X
         setColor(ui.spdAct, mix(C.dim, C.bg, 0.42))
+        rc.spdActCol = mix(C.dim, C.bg, 0.42)
         setColor(ui.unit, mix(C.dim, C.bg, 0.30))
+        rc.unitCol = mix(C.dim, C.bg, 0.30)
         -- 功率：-- kW
         lvgl.obj_set_hidden(ui.pwrPre, true)
+        rc.pwrPreHide = true
         lvgl.label_set_text(ui.pwrNum, "--")
+        rc.pwrNum = "--"
         alignTR(ui.pwrNum, PWR_NUM_R, PWR_Y)
+        rc.pwrNumAlign = PWR_NUM_R
         setColor(ui.pwrNum, mix(C.dim, C.bg, 0.35))
+        rc.pwrNumCol = mix(C.dim, C.bg, 0.35)
         lvgl.obj_set_hidden(ui.pwrUnit, false)
+        rc.pwrUnitHide = false
         alignTL(ui.pwrUnit, PWR_UNIT_X, PWR_U_Y)
+        rc.pwrUnitX = PWR_UNIT_X
         setColor(ui.pwrUnit, mix(C.dim, C.bg, 0.20))
+        rc.pwrUnitCol = mix(C.dim, C.bg, 0.20)
     end
 
     local function renderPower(booting)
@@ -863,73 +882,76 @@ function M.new(opts)
         end
     end
 
-    -- 功率弧（原生 arc）与两端引导 LED：
+    -- 功率弧（单个原生 arc）与两端引导 LED：
     --   驱动: 指示段 [a0→90°] 向 58° 收窄；回收: [90°→a1] 向 122° 展开
+    --   自检: 以 90° 为中心向两侧对称展开
     local function updatePowerArc(booting, bootK)
-        local driveP, regenP = 0, 0
+        local a0, a1, col, active = PWR_MID, PWR_MID, nil, false
         if booting then
-            driveP, regenP = bootK, bootK
+            local d = math.floor(PWR_HALF * bootK + 0.5)
+            if d > 0 then
+                a0, a1, col, active = PWR_MID - d, PWR_MID + d, C.accent, true
+            end
         else
             local w = math.floor(g.pw + 0.5)
             if w > 5 then
-                driveP = clamp(w / PWR_D, 0, 1)
+                local d = math.floor(PWR_HALF * clamp(w / PWR_D, 0, 1) + 0.5)
+                if d > 0 then
+                    a0, a1, col, active = PWR_MID - d, PWR_MID, C.orange, true
+                end
             elseif w < -5 then
-                regenP = clamp(-w / PWR_R, 0, 1)
+                local d = math.floor(PWR_HALF * clamp(-w / PWR_R, 0, 1) + 0.5)
+                if d > 0 then
+                    a0, a1, col, active = PWR_MID, PWR_MID + d, C.green, true
+                end
             end
         end
 
-        -- 驱动弧
-        local dActive = driveP > 0.01
-        if dActive then
-            local a0 = math.floor(PWR_MID - PWR_HALF * driveP + 0.5)
-            if a0 >= PWR_MID then
-                dActive = false
-            else
-                if rc.pwrD0 ~= a0 then
-                    lvgl.arc_set_angles(ui.pwrD, a0, PWR_MID)
-                    rc.pwrD0 = a0
-                end
-                setHidden(ui.pwrD, "pwrDHide", false)
-                local tx, ty = polar(R, a0)
-                local ix = math.floor(tx - PTIP_LED / 2 + 0.5)
-                local iy = math.floor(ty - PTIP_LED / 2 + 0.5)
-                if rc.pwrTipDX ~= ix or rc.pwrTipDY ~= iy then
-                    lvgl.obj_set_pos(ui.pwrTipD, ix, iy)
-                    rc.pwrTipDX, rc.pwrTipDY = ix, iy
-                end
-                setHidden(ui.pwrTipD, "pwrTipDHide", false)
+        if not active then
+            -- 回零：角度收回到 90°（指示弧长度为 0，不绘制）
+            if rc.pwrA0 ~= PWR_MID or rc.pwrA1 ~= PWR_MID then
+                lvgl.arc_set_angles(ui.pwr, PWR_MID, PWR_MID)
+                rc.pwrA0, rc.pwrA1 = PWR_MID, PWR_MID
             end
-        end
-        if not dActive then
-            setHidden(ui.pwrD, "pwrDHide", true)
             setHidden(ui.pwrTipD, "pwrTipDHide", true)
+            setHidden(ui.pwrTipR, "pwrTipRHide", true)
+            return
         end
 
-        -- 回收弧
-        local rActive = regenP > 0.01
-        if rActive then
-            local a1 = math.floor(PWR_MID + PWR_HALF * regenP + 0.5)
-            if a1 <= PWR_MID then
-                rActive = false
-            else
-                if rc.pwrR1 ~= a1 then
-                    lvgl.arc_set_angles(ui.pwrR, PWR_MID, a1)
-                    rc.pwrR1 = a1
-                end
-                setHidden(ui.pwrR, "pwrRHide", false)
-                local tx, ty = polar(R, a1)
-                local ix = math.floor(tx - PTIP_LED / 2 + 0.5)
-                local iy = math.floor(ty - PTIP_LED / 2 + 0.5)
-                if rc.pwrTipRX ~= ix or rc.pwrTipRY ~= iy then
-                    lvgl.obj_set_pos(ui.pwrTipR, ix, iy)
-                    rc.pwrTipRX, rc.pwrTipRY = ix, iy
-                end
-                setHidden(ui.pwrTipR, "pwrTipRHide", false)
-            end
+        -- 颜色只在方向/阶段切换时改一次（改 arc 颜色会整对象重绘）
+        if rc.pwrCol ~= col then
+            lvgl.obj_set_style_local_line_color(ui.pwr, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+                lvgl.color_hex(col))
+            rc.pwrCol = col
         end
-        if not rActive then
-            setHidden(ui.pwrR, "pwrRHide", true)
+        if rc.pwrA0 ~= a0 or rc.pwrA1 ~= a1 then
+            lvgl.arc_set_angles(ui.pwr, a0, a1)
+            rc.pwrA0, rc.pwrA1 = a0, a1
+        end
+
+        if booting then
+            setHidden(ui.pwrTipD, "pwrTipDHide", true)
             setHidden(ui.pwrTipR, "pwrTipRHide", true)
+        elseif col == C.orange then
+            local tx, ty = polar(R, a0)
+            local ix = math.floor(tx - PTIP_LED / 2 + 0.5)
+            local iy = math.floor(ty - PTIP_LED / 2 + 0.5)
+            if rc.pwrTipDX ~= ix or rc.pwrTipDY ~= iy then
+                lvgl.obj_set_pos(ui.pwrTipD, ix, iy)
+                rc.pwrTipDX, rc.pwrTipDY = ix, iy
+            end
+            setHidden(ui.pwrTipD, "pwrTipDHide", false)
+            setHidden(ui.pwrTipR, "pwrTipRHide", true)
+        else
+            local tx, ty = polar(R, a1)
+            local ix = math.floor(tx - PTIP_LED / 2 + 0.5)
+            local iy = math.floor(ty - PTIP_LED / 2 + 0.5)
+            if rc.pwrTipRX ~= ix or rc.pwrTipRY ~= iy then
+                lvgl.obj_set_pos(ui.pwrTipR, ix, iy)
+                rc.pwrTipRX, rc.pwrTipRY = ix, iy
+            end
+            setHidden(ui.pwrTipR, "pwrTipRHide", false)
+            setHidden(ui.pwrTipD, "pwrTipDHide", true)
         end
     end
 
@@ -1166,7 +1188,7 @@ function M.new(opts)
         end
 
         ----------------------------------------------------
-        -- ② 速度主弧 + 弧后辉光
+        -- ② 速度主弧（单 arc：BG 轨道 + INDIC 进度）与辉光
         ----------------------------------------------------
         local pct = booting and math.floor(bootK * 100 + 0.5) or math.floor(k * 100 + 0.5)
         if pct > 100 then
@@ -1175,31 +1197,21 @@ function M.new(opts)
             pct = 0
         end
 
-        if rc.trkCol ~= C.track then
-            lvgl.obj_set_style_local_line_color(ui.trk, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+        if rc.arcBg ~= C.track then
+            lvgl.obj_set_style_local_line_color(ui.arc, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT,
                 lvgl.color_hex(C.track))
-            rc.trkCol = C.track
+            rc.arcBg = C.track
         end
-        if rc.pwrTrkCol ~= C.track then
-            lvgl.obj_set_style_local_line_color(ui.pwrTrk, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+        if rc.pwrBg ~= C.track then
+            lvgl.obj_set_style_local_line_color(ui.pwr, lvgl.ARC_PART_BG, lvgl.STATE_DEFAULT,
                 lvgl.color_hex(C.track))
-            rc.pwrTrkCol = C.track
+            rc.pwrBg = C.track
         end
-        local zeroCol = mix(C.track, C.dim, 0.46)
-        if rc.zeroCol ~= zeroCol then
-            setBgColor(ui.pwrZero, zeroCol)
-            rc.zeroCol = zeroCol
+        if rc.zeroCol ~= PWR_ZERO_COL then
+            setBgColor(ui.pwrZero, PWR_ZERO_COL)
+            rc.zeroCol = PWR_ZERO_COL
         end
-        setHidden(ui.rl, "rlHide", false)
-
-        local arcHide = (pct <= 0)
-        setHidden(ui.arc, "arcHide", arcHide)
-        if arcHide then
-            if rc.arcVal ~= 0 then
-                lvgl.arc_set_value(ui.arc, 0)
-                rc.arcVal = 0
-            end
-        elseif rc.arcVal ~= pct then
+        if rc.arcVal ~= pct then
             lvgl.arc_set_value(ui.arc, pct)
             rc.arcVal = pct
         end
@@ -1210,49 +1222,25 @@ function M.new(opts)
             rc.arcCol = progCol
         end
 
-        -- 辉光：booting 冰青 / Boost 紫红 / 常规按速度分级（分档透明度，避免逐帧改样式）
-        local gCol, gStrength
+        -- 辉光：单层 arc，颜色按阶段切（固定透明度，避免逐帧改样式）
+        local gCol
         if booting then
             gCol = C.accent
-            gStrength = 0.65
         elseif g.boost and g.spd > 0.8 then
             gCol = C.boost
-            gStrength = 0.30 + 0.50 * k + 0.38
         else
             gCol = tier
-            gStrength = 0.30 + 0.50 * k
         end
-        local glowHide = (pct <= 0)
-        for i = 1, #ui.glow do
-            local a = ui.glow[i]
-            local keyH = "glowH" .. i
-            if rc[keyH] ~= glowHide then
-                lvgl.obj_set_hidden(a, glowHide)
-                rc[keyH] = glowHide
+        setHidden(ui.halo, "haloHide", pct <= 0)
+        if pct > 0 then
+            if rc.haloVal ~= pct then
+                lvgl.arc_set_value(ui.halo, pct)
+                rc.haloVal = pct
             end
-            if not glowHide then
-                local keyV = "glowV" .. i
-                if rc[keyV] ~= pct then
-                    lvgl.arc_set_value(a, pct)
-                    rc[keyV] = pct
-                end
-                local keyC = "glowC" .. i
-                if rc[keyC] ~= gCol then
-                    lvgl.obj_set_style_local_line_color(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
-                        lvgl.color_hex(gCol))
-                    rc[keyC] = gCol
-                end
-                local opa = math.floor(GLOWS[i].opa * gStrength / 8 + 0.5) * 8
-                if opa > 255 then
-                    opa = 255
-                elseif opa < 0 then
-                    opa = 0
-                end
-                local keyO = "glowO" .. i
-                if rc[keyO] ~= opa then
-                    lvgl.obj_set_style_local_line_opa(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, opa)
-                    rc[keyO] = opa
-                end
+            if rc.haloCol ~= gCol then
+                lvgl.obj_set_style_local_line_color(ui.halo, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+                    lvgl.color_hex(gCol))
+                rc.haloCol = gCol
             end
         end
 
@@ -1262,7 +1250,7 @@ function M.new(opts)
         renderPower(booting)
 
         ----------------------------------------------------
-        -- ④ 功率弧（原生 arc）+ 两端引导 LED
+        -- ④ 功率弧（单 arc）+ 两端引导 LED
         ----------------------------------------------------
         updatePowerArc(booting, bootK)
 
