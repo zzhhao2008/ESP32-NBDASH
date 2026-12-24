@@ -17,7 +17,7 @@ ESP32-NBDASH/
 │   │   ├── ntm/            NTM「熔岩 C1」主题
 │   │   ├── speedui/        APEX 竞速舱完整版 UI
 │   │   └── uidesign/       旧版大环仪表 UI
-│   ├── multitheme/         多主题工程：NTM / APEX / 默认主题热切换与一键预览
+│   ├── multitheme/         多主题工程：NTM / APEX / 默认 / 纯净 四主题热切换与一键预览
 │   ├── drv/                公共板卡驱动（smc / smct）
 │   └── readme.md           九号示例总说明
 ├── bydble/uidesign/        比亚迪二轮车电池信息读取 UI 示例
@@ -36,7 +36,7 @@ ESP32-NBDASH/
 | [`singletheme/ntm/`](./nbdash/singletheme/ntm/README.md) | NTM「熔岩 C1」主题：JBM96 大字号车速、Boost 能量带与辉光、档位准星 |
 | [`singletheme/speedui/`](./nbdash/singletheme/speedui) | APEX 竞速舱：自定义配色 / 图片、canvas 粒子、锁车车模与动画 |
 | [`singletheme/uidesign/`](./nbdash/singletheme/uidesign) | 旧版大环仪表 UI |
-| [`multitheme/`](./nbdash/multitheme/readme.md) | 三主题集成工程，手机配置页可热切换并一键预览 |
+| [`multitheme/`](./nbdash/multitheme/readme.md) | 四主题集成工程（NTM / APEX / 默认 / 纯净仪表），手机配置页可热切换并一键预览 |
 | [`drv/smc/drv.lua`](./nbdash/drv/smc/drv.lua) | SMC 板驱动：SPI2，背光 GPIO13 |
 | [`drv/smct/drv.lua`](./nbdash/drv/smct/drv.lua) | SMCT 板驱动：不同 LCD 脚位，含 GPIO40 LDO 上电与 HOME 键 |
 

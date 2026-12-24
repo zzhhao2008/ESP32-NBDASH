@@ -1,7 +1,7 @@
 # nbdash / multitheme — 多主题切换示例
 
 基于 [LUATOS_NG](https://github.com/zzhhao2008/LUATOS_NG) 的九号车机仪表盘**多主题**工程：
-把现有的 `ntm` / `speedui` / `uidesign` 三套 UI 集成为可切换主题，手机配置页可**直接热切换**并**一键预览**，
+把现有的 `ntm` / `speedui` / `uidesign` 三套 UI 与新增的 **纯净仪表 PURE** 集成为可切换主题，手机配置页可**直接热切换**并**一键预览**，
 开机时 `ui.lua` 根据已保存配置，用**写死的 `require "thm_xxx"`** 加载对应主题模块。
 
 | 主题 | 主题 id | 源 UI | 模块文件 | 配色/图片 |
@@ -9,6 +9,7 @@
 | **NTM**（熔岩 C1） | `ntm` | `../ntm/ui.lua` | `thm_ntm.lua` | 固定配色，不支持自定义配色/图片 |
 | **APEX**（竞速舱） | `apex` | `../speedui/ui.lua` | `thm_apex.lua` | 支持 `/theme` 配色与 `/upload` 图片 |
 | **默认**（uidesign） | `def`（默认主题） | `../uidesign/ui.lua` | `thm_def.lua` | 支持 `/theme` 配色与 `/upload` 图片 |
+| **纯净**（PURE 纯净仪表） | `pure` | 新增（无单主题副本） | `thm_pure.lua` | 固定配色，不支持自定义配色/图片 |
 
 ## 文件构成
 
@@ -19,18 +20,20 @@
 | `thm_ntm.lua` | NTM 主题模块（`new()` 工厂创建独立实例 + `destroy()` 整体销毁） |
 | `thm_apex.lua` | APEX 主题模块（同上） |
 | `thm_def.lua` | 默认主题模块（uidesign，同上） |
+| `thm_pure.lua` | **纯净仪表**主题模块：只显示车速 / 功率 / 连接状态；280° 速度弧 + JBM96 两位数字、底部双向功率弧（驱动表底 3.0 kW / 回收 1.0 kW）+ 数字读数；弧后辉光、粒子速度线、刻度点亮、红线闪烁、零速心跳、点火扫表自检；224×224 canvas；固定配色 |
 | `thm_demo.lua` | 共享虚拟遥测时间轴（34s 一轮），在线「一键预览」与离线 `previews/main.lua` 共用 |
 | `wlanfuc.lua` | AP + HTTP 配置服务：在原有接口上新增 `/themes`、`/setTheme`、`/previewTheme`，`/info` 附带当前主题与预览状态 |
 | `index.html` | 手机配置页：新增「主题」页签（主题卡片、应用主题、一键预览/停止；不秒级轮询预览状态；NTM 下自动隐藏配色/图片设置） |
 | `previews/main.lua` | 离线演示入口：替换 `main.lua` 上电自动循环播放虚拟遥测（不连车/不配网），可用顶部 `THEME` 指定主题 |
-| `previews/_dryrun.py` | lupa + LVGL 桩干跑测试：启动/热切换/预览三主题全时间轴/HTTP 路由 |
+| `previews/pure_design.html` / `pure_design.png` | 纯净仪表设计稿浏览器预览（可交互 34s 时间轴 / 关键帧 / 尺寸标注）与静态截图 |
+| `previews/_dryrun.py` | lupa + LVGL 桩干跑测试：启动/热切换/预览四主题全时间轴/纯净主题专项/HTTP 路由 |
 | `JBM96.bin` | NTM 车速数字字体（`thm_ntm.lua` 从 `/luadb/JBM96.bin` 加载，缺失回退 `opposans_m_22`） |
 | `JBM56.bin` / `car.png` / `lock.png` | APEX / 默认主题的车速字体、车模、小锁（`/luadb/...`） |
 
 ## 鸟瞰：主题如何接入与切换
 
 ```
-                  fskv "ui_theme"（保存的主题 id：ntm / apex / def）
+                  fskv "ui_theme"（保存的主题 id：ntm / apex / def / pure）
                               │
 开机 main.lua → require "drv" → fskv.init() → require "ui"
                               │
@@ -40,6 +43,7 @@
          if id == "ntm"  → require "thm_ntm"
          if id == "apex" → require "thm_apex"
          if id == "def"  → require "thm_def"
+         if id == "pure" → require "thm_pure"
                               │
                mod.new() 创建实例（独立 root 容器）
                               │
@@ -68,10 +72,10 @@
 
 打开 `http://192.168.4.1/` → **主题** 页签：
 
-- 顶部「主题方案」列出 NTM / APEX / 默认 三张卡片：当前主题高亮，固定配色主题带标签；
+- 顶部「主题方案」列出 NTM / APEX / 默认 / 纯净 四张卡片：当前主题高亮，固定配色主题（NTM / 纯净）带标签；
 - **一键预览**：`POST /previewTheme?id=xxx&sec=34`，设备屏幕临时播放虚拟遥测演示，可点「停止预览」。网页端**不实时轮询预览状态**：进入「主题」页、点击应用/预览/停止时读取一次 `/themes`，开始预览后仅挂一个一次性定时器在演示结束时同步一次，页面提示为静态的“约 34 秒后自动结束”。
 - **应用主题**：`POST /setTheme?id=xxx`，立即热切换并保存，网页自动刷新配色/图片卡片的可见性；
-- **个性化（配色方案 / 车辆图片 / 背景图片）**：仅当当前主题 `caps.colors` / `caps.images` 为 true 时显示（APEX 与默认主题）；NTM 固定配色时隐藏并显示提示。
+- **个性化（配色方案 / 车辆图片 / 背景图片）**：仅当当前主题 `caps.colors` / `caps.images` 为 true 时显示（APEX 与默认主题）；NTM / 纯净 固定配色时隐藏并显示提示。
 - **信息同步节奏**：网页 `/info` 轮询在**已连接车辆/就绪时 1 秒一次**；**未连接车辆时降为 10 秒一次**（点选车辆后的 30 秒配对窗口、清除配置后的 5 秒内仍保持快刷，避免配对提示迟滞）。`/themes`（主题列表/预览状态）**不做秒级轮询**：页面初始化、切到「主题」页、应用主题、开始/停止预览时各读取一次；预览启动后仅用一次性定时器在结束时补读一次，页面不实时刷新剩余秒数/演示阶段（接口本身仍返回实时 `preview` 字段供调试或其他前端使用）。
 
 ### 预览/演示时间轴（`thm_demo.lua`，34s 一轮）
@@ -87,6 +91,8 @@
 | 26–29s | 低电告警 | E 档 18%，红色电量/闪烁 |
 | 29–32s | 离线 | `dashClear("离线, 自动重连中…")` |
 | 32–34s | 恢复在线 | D 档起步 22 km/h |
+
+纯净主题对应表现：0–3s 锁车/零速心跳；3–5s 解锁触发 0.68s 点火扫表自检（弧 0→满→0、数字 `88`、功率「自检」）；5–22s 冰青→琥珀→赤红主弧 + 刻度逐颗点亮 + 速度线粒子（≥2 kW 或急加速转紫红 Boost）；22–26s 绿色回收弧与向心绿线；29–32s 读数退为 `--`、状态「离线 · 重连中」琥珀闪烁。功率弧表底：驱动 3.0 kW / 回收 1.0 kW，超过表底时弧饱和而数字仍显示实际功率。
 
 ### HTTP 接口（`wlanfuc.lua`）
 
@@ -263,7 +269,7 @@ end
 
 > ⚠️ **用 `zbuff` 当 LVGL canvas 缓冲的主题务必保留步骤 ①**：这是 LUATOS_NG `canvas_set_buffer` 绑定里 `_canvas_gc` 的坑，不处理时第一次热切换/预览销毁就可能破坏堆，之后加载字体或其他内存分配时随机崩溃（`StoreProhibited`）。同时 `obj_set_signal_cb` 不能传 `nil`（LVGL 删除对象时会直接调用 `signal_cb`），要传一个空的 Lua 函数。
 
-现有三个主题已是这种写法（`thm_*.lua` 顶部 `M.new` 内 `alive/animList` + `destroy`）。
+现有四个主题已是这种写法（`thm_*.lua` 顶部 `M.new` 内 `alive` + `destroy`；`thm_apex` / `thm_def` 另含 `animList` 补间模板）。
 
 #### 预览模式约定（避免"预览卡在第一幕"）
 
@@ -272,7 +278,7 @@ end
 - `M.new(opts)` 读取 `local previewMode = type(opts) == "table" and opts.preview and true or false`；
 - 预览模式下 `dashShow(true)` 跳过入场滑动（直接把 `cont` 置 `(0,0)`、不透明 255），不要把控件留在动画起始的 0 透明度；
 - 场景切换（`carFx`）在预览模式下直接 `sceneSet(...)`，不要 `sys.taskInit`/`sys.wait` 播补间，也不置 `sceneBusy`；虚拟时间轴在 3s 就会切到仪表盘，不能等异步动画把场景"解锁"出来；
-- 没有任何场景状态的主题（如 `thm_ntm`）可忽略 `opts.preview`，只靠 `updateDash` + `uiTick` 即可。
+- 没有任何场景状态的主题（如 `thm_ntm`、`thm_pure`）可只靠 `updateDash` + `uiTick` 驱动；`thm_pure` 仍读取 `opts.preview`，用于避免首次进入仪表时与预览时间轴重复触发点火扫表。
 
 ### 2. 在 `ui.lua` 注册元数据 + 写死 `require` 分支
 
@@ -325,24 +331,25 @@ python previews/_dryrun.py          # 需要 python3 + pip install lupa
 # 浏览器预览手机配置页：任意静态服务器打开 index.html 即可看主题卡片 UI（接口需真机 AP）。
 ```
 
-## 当前三主题的差异备忘
+## 当前四主题的差异备忘
 
-| 项目 | NTM（`thm_ntm.lua`） | APEX（`thm_apex.lua`） | 默认（`thm_def.lua`） |
-|---|---|---|---|
-| 视觉 | 近黑栅格 + 梯形签 + Boost 能量带/辉光 | 200° 速度主弧 + 粒子速度线 + 点火扫表 | 大环速度表 + 右侧磁贴 + 车模锁车动画 |
-| 字体 | `JBM96.bin`（车速）+ `opposans_m_12/16/22` | `JBM56.bin`（车速）+ `opposans_m_*` | `JBM56.bin` + `opposans_m_*` |
-| 图片 | 无 | `car.png` / `lock.png` + 自定义上传 | 同 APEX |
-| 配色 | 固定 | `/ui_theme.json` 持久化 | `/ui_theme.json` 持久化 |
-| 锁车/解锁 | 仅状态显示（无车模动画） | 车模滑入/锁车环淡入 | 小锁+车模场景 |
-| 粒子/画布 | 无（仅基础块） | 有（canvas 速度线） | 有（canvas 粒子） |
+| 项目 | NTM（`thm_ntm.lua`） | APEX（`thm_apex.lua`） | 默认（`thm_def.lua`） | 纯净（`thm_pure.lua`） |
+|---|---|---|---|---|
+| 视觉 | 近黑栅格 + 梯形签 + Boost 能量带/辉光 | 200° 速度主弧 + 粒子速度线 + 点火扫表 | 大环速度表 + 右侧磁贴 + 车模锁车动画 | 墨黑留白 + 280° 速度主弧 + 底部双向功率弧；只显示车速/功率/连接状态 |
+| 字体 | `JBM96.bin`（车速）+ `opposans_m_12/16/22` | `JBM56.bin`（车速）+ `opposans_m_*` | `JBM56.bin` + `opposans_m_*` | `JBM96.bin`（两位车速）+ `opposans_m_12/16/22` |
+| 图片 | 无 | `car.png` / `lock.png` + 自定义上传 | 同 APEX | 无 |
+| 配色 | 固定 | `/ui_theme.json` 持久化 | `/ui_theme.json` 持久化 | 固定（冰青/琥珀/赤红分级 + 橙驱动/绿回收 + 紫红 Boost） |
+| 锁车/解锁 | 仅状态显示（无车模动画） | 车模滑入/锁车环淡入 | 小锁+车模场景 | 无锁车场景：零速心跳；解锁播 0.68s 点火扫表自检 |
+| 粒子/画布 | 无（仅基础块） | 有（canvas 速度线） | 有（canvas 粒子） | 有（224×224 canvas：刻度点/功率弧/速度线/心跳/引导珠） |
 
-- 三套主题均只做显示：不访问 `nbdash` / `fskv` / `wlan`；配置页/仪表盘互斥由主题内部实现，整体页面状态由 `ui.lua` 缓存并在热切换时重放。
+- 四套主题均只做显示：不访问 `nbdash` / `fskv` / `wlan`；配置页/仪表盘互斥由主题内部实现，整体页面状态由 `ui.lua` 缓存并在热切换时重放。
 - 运行期只读车辆状态（底层 `nbdash` 只发 `0x01` 读寄存器），本工程不写任何控车指令。
 
 ## 已知边界
 
 - 尚未在真实 320×240 QLCD / 实车完成上板目视验证；`previews/_dryrun.py` 用 lupa + LVGL 桩验证 Lua 逻辑、参数与路由，不能替代真机验证。
-- `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua` 由原 `ui.lua` 机械改造为实例工厂，内部渲染逻辑与原工程一致；如原主题有问题需回到对应目录同步修复。
+- `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua` 由原 `ui.lua` 机械改造为实例工厂，内部渲染逻辑与原工程一致；如原主题有问题需回到对应目录同步修复。`thm_pure.lua` 是 multitheme 独有的新主题，没有 `singletheme/` 单主题副本。
+- `thm_pure.lua` 的功率弧、刻度点、粒子与心跳全部画在 224×224 canvas 上（仅使用 `canvas_draw_line`），主弧进度与三层辉光用 LVGL arc 对象；表底固定为驱动 3.0 kW / 回收 1.0 kW，数字按实际功率显示；`caps.colors=false, images=false`，不实现配色/图片/carFx 接口。
 - 多次「一键预览」会反复 `new()/destroy()` 主题实例，产生少量 Lua GC 垃圾（`zbuff`/闭包），由 LuatOS GC 回收；`destroy()` 会先按对象 `lvgl.anim_del(var)` 停掉运行中的动画副本、再 `obj_del(root)`、最后 `anim_free` 模板，任务/回调/补间入口均有 `alive` 守卫。若长期频繁预览担心内存碎片，建议在预览次数较多后重启或按需 `collectgarbage()`。
 - 预览/切换时的主题异常已用 `pcall` 隔离：预览初始化失败会立即销毁临时根容器并返回错误；`uiTick` 内预览或当前主题抛错只记日志/结束预览，不会让 `main.lua` 刷新循环退出（避免整屏停帧）。`setSta/setCfgSta/refreshCfg/configShow/dashShow/updateDash/dashClear` 转发也全部 `pcall` 保护，避免主题异常杀掉 `main.lua` 刷新任务。
 - 预览层出现后，`ui.lua` 的全局转发改为只缓存状态（页面/状态行/遥测），不再往被遮住的当前主题实例写入/重绘；预览结束时 `restoreState(当前实例)` 把缓存的最新状态补回，避免预览停在旧帧或底层恢复后不更新。

@@ -11,7 +11,7 @@ nbdash/
 │   ├── ntm/                NTM「熔岩 C1」主题
 │   ├── speedui/            APEX 竞速舱完整版 UI
 │   └── uidesign/           旧版大环仪表 UI
-├── multitheme/             多主题工程（NTM / APEX / 默认）
+├── multitheme/             多主题工程（NTM / APEX / 默认 / 纯净）
 ├── drv/
 │   ├── smc/drv.lua        SMC 板 LCD / 背光驱动
 │   └── smct/drv.lua       SMCT 板 LCD / 背光 / 电源键驱动
@@ -24,7 +24,7 @@ nbdash/
 | [`singletheme/ntm/`](./singletheme/ntm/README.md) | **NTM「熔岩 C1」主题**：JBM96 大字号车速、梯形状态签、四点旋转准星、24 段斜切功率条、Boost 能量带 / 辉光 | [`ntm/README.md`](./singletheme/ntm/README.md)、`preview/` 浏览器预览与 97 项干跑测试 |
 | [`singletheme/speedui/`](./singletheme/speedui) | **APEX 竞速舱完整版**：200° 速度弧、canvas 粒子、点火扫表、锁车车模、自定义配色 / 图片 | `preview/` 浏览器预览与干跑测试 |
 | [`singletheme/uidesign/`](./singletheme/uidesign) | 旧版大环仪表 UI：右侧磁贴、车模与锁车场景动画 | `previews/` 配置页 / 锁车 / OTA / 看门狗测试 |
-| [`multitheme/`](./multitheme/readme.md) | **多主题工程**：把 NTM / APEX / 默认集成为 `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua`，手机配置页可热切换与一键预览 | [`multitheme/readme.md`](./multitheme/readme.md)、`previews/` 干跑测试 |
+| [`multitheme/`](./multitheme/readme.md) | **多主题工程**：把 NTM / APEX / 默认集成为 `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua`，并新增「纯净仪表」`thm_pure.lua`（只显示车速/功率/连接状态，圆弧+数字+粒子辉光）；手机配置页可热切换与一键预览 | [`multitheme/readme.md`](./multitheme/readme.md)、`previews/pure_design.html`、`previews/` 干跑测试 |
 
 选择建议：
 
@@ -61,13 +61,14 @@ nbdash/
 
 ## 多主题工程 `multitheme/`
 
-`multitheme/` 将三套 UI 集成为可切换主题，开机时 `ui.lua` 根据 `fskv` 的 `ui_theme` 用字面量 `require` 加载选中模块；手机配置页「主题」页签支持应用主题与一键预览。
+`multitheme/` 将现有三套 UI 与新增的「纯净仪表」集成为四个可切换主题，开机时 `ui.lua` 根据 `fskv` 的 `ui_theme` 用字面量 `require` 加载选中模块；手机配置页「主题」页签支持应用主题与一键预览。
 
 | 主题 | id | 模块 | 源 UI | 能力 |
 |---|---|---|---|---|
 | NTM（熔岩 C1） | `ntm` | `thm_ntm.lua` | [`../singletheme/ntm/ui.lua`](./singletheme/ntm/ui.lua) | 固定配色，无自定义图片 |
 | APEX（竞速舱） | `apex` | `thm_apex.lua` | [`../singletheme/speedui/ui.lua`](./singletheme/speedui/ui.lua) | `/theme` 配色、`/upload` 图片 |
 | 默认（uidesign） | `def` | `thm_def.lua` | [`../singletheme/uidesign/ui.lua`](./singletheme/uidesign/ui.lua) | `/theme` 配色、`/upload` 图片 |
+| 纯净（PURE 纯净仪表） | `pure` | `thm_pure.lua` | 新增（multitheme 独有） | 固定配色，无自定义图片；驱动表底 3.0 kW / 回收表底 1.0 kW |
 
 关键行为：
 
@@ -151,7 +152,7 @@ wlanfuc.lua ──┘  AP + HTTP 配置服务，提供 AP_SSID / AP_PASS
 | `singletheme/ntm/` | `preview/preview.html`（84s 时间轴，可 `?t=41` 定格 Boost） | `python preview/_dryrun.py`（97 项断言 + 2 轮回放） |
 | `singletheme/speedui/` | `preview/preview.html` | `python preview/_dryrun.py` |
 | `singletheme/uidesign/` | `previews/preview.html` / `preview_cfg.html` | `previews/` 下 UI / OTA / 看门狗测试 |
-| `multitheme/` | 手机配置页 `index.html`；离线 `previews/main.lua` | `python previews/_dryrun.py`（需 Python 3 + `lupa`） |
+| `multitheme/` | 手机配置页 `index.html`；纯净仪表设计稿 `previews/pure_design.html`；离线 `previews/main.lua` | `python previews/_dryrun.py`（需 Python 3 + `lupa`） |
 
 在仓库根目录启动静态服务器即可查看浏览器预览：
 
@@ -164,6 +165,6 @@ python -m http.server 8000 --bind 127.0.0.1
 
 - 尚未在真实 320×240 QLCD / 实车上完成全部上板目视验证；干跑测试使用 lupa + LVGL 桩，只能验证 Lua 逻辑、参数与路由，不能替代真机验证。
 - `singletheme/minitemplate/index.html` 仍保留「个性化」页签及对 `/theme` 的调用，但最简模板的 `wlanfuc.lua` 未实现该接口，读取会提示失败；不需要该页签时可直接从 `index.html` 删除。
-- NTM 使用固定熔岩配色，不提供个性化配色 / 图片设置；APEX 与默认主题支持 `/theme` 与 `/upload`。
+- NTM 使用固定熔岩配色、纯净主题使用固定墨黑/冰青配方，不提供个性化配色 / 图片设置；APEX 与默认主题支持 `/theme` 与 `/upload`。
 - 多次一键预览会反复创建 / 销毁主题实例，产生少量 Lua GC 垃圾；长时间频繁预览后可重启设备或按需调用 `collectgarbage()`。
 - `../docs/` 为早期 ESP-IDF C 版本的历史文档，不适用于当前 LuatOS 示例。

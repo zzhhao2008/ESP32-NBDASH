@@ -2,7 +2,7 @@
 -- nbdash multitheme · ui.lua — 主题管理器 / UI 操作分发器
 --
 -- 启动时按已保存的配置（fskv key "ui_theme"）选择主题，并通过
---   写死的 require "thm_ntm" / require "thm_apex" / require "thm_def"
+--   写死的 require "thm_ntm" / require "thm_apex" / require "thm_def" / require "thm_pure"
 -- 加载对应主题模块（LuatOS 的 require 只接受字面量路径，不能传变量）。
 -- 主题模块用 new() 创建独立 UI 实例，本文件把 main.lua / wlanfuc.lua
 -- 调用的全局 UI 操作转发给当前实例；支持运行时热切换与一键预览。
@@ -25,7 +25,7 @@ local DEMO = require "thm_demo"
 ------------------------------------------------------------
 local THEME_KEY = "ui_theme"       -- fskv 持久化 key（重启后仍生效）
 local DEFAULT_THEME = "def"        -- 首次启动默认主题：默认(uidesign)
-local THEME_ORDER = { "ntm", "apex", "def" }
+local THEME_ORDER = { "ntm", "apex", "def", "pure" }
 local THEME_META = {
     ntm = {
         id = "ntm", name = "NTM", order = 1,
@@ -41,6 +41,11 @@ local THEME_META = {
         id = "def", name = "默认", order = 3,
         desc = "大环速度表 / 右侧磁贴 / 锁车车模（uidesign）",
         colors = true, images = true,
+    },
+    pure = {
+        id = "pure", name = "纯净", order = 4,
+        desc = "纯净仪表：280° 速度弧 / 双向功率弧 / 粒子辉光",
+        colors = false, images = false,
     },
 }
 
@@ -74,6 +79,11 @@ local function requireTheme(id)
         local ok, m = pcall(function() return require "thm_def" end)
         if ok and type(m) == "table" then return m end
         log.error("nbdash", "加载主题 thm_def 失败", tostring(m))
+        return nil
+    elseif id == "pure" then
+        local ok, m = pcall(function() return require "thm_pure" end)
+        if ok and type(m) == "table" then return m end
+        log.error("nbdash", "加载主题 thm_pure 失败", tostring(m))
         return nil
     end
     return nil

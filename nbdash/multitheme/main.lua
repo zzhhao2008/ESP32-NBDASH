@@ -4,11 +4,11 @@
 --   启动: 有配对凭证 → 直接连车进仪表盘; 无凭证 → 显示首次配置引导(两个二维码)
 --   配对: 选车后车机会要求按 P 键, 配对成功自动进仪表盘
 --   主题: ui.lua 开机按 fskv "ui_theme" 保存的主题 id，写死 require
---         "thm_ntm"/"thm_apex"/"thm_def" 加载并在手机「主题」页热切换/预览
+--         "thm_ntm"/"thm_apex"/"thm_def"/"thm_pure" 加载并在手机「主题」页热切换/预览
 --   注: 无按键、无扫描列表 UI; 扫描/日志/清除配置都在网页上
 ------------------------------------------------------------
 PROJECT = "NBDASH_MULTITHEME"
-VERSION = "1.0.0-multitheme"
+VERSION = "1.3.0"
 -- sys库是标配
 _G.sys = require("sys")
 _G.sysplus = require("sysplus")

@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NBDASH · PURE 纯净仪表 设计稿</title>
+<style>
+  :root {
+    --bg: #05080c;
+    --panel: rgba(12, 19, 26, .88);
+    --line: rgba(120, 170, 190, .14);
+    --line-strong: rgba(120, 200, 215, .24);
+    --text: #eaf2f7;
+    --muted: #93a6b4;
+    --faint: #63747f;
+    --cyan: #5ee7e0;
+    --amber: #f7b64a;
+    --green: #3fdc9a;
+    --orange: #ff9b45;
+    --red: #ff5060;
+    --magenta: #ff4bd8;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(1100px 520px at 50% -8%, rgba(24, 52, 66, .55) 0%, rgba(5, 8, 12, 0) 62%),
+      #05080c;
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 34px 28px 56px; }
+
+  /* ---------- Hero ---------- */
+  .hero { margin-bottom: 24px; }
+  .eyebrow {
+    font-size: 11px; letter-spacing: .22em; color: var(--cyan);
+    text-transform: uppercase; margin-bottom: 10px; font-weight: 600;
+  }
+  h1 {
+    margin: 0 0 10px; font-size: 42px; line-height: 1.05; letter-spacing: .04em;
+    font-weight: 800; color: #f5fafd;
+  }
+  h1 span {
+    font-size: 24px; font-weight: 500; letter-spacing: .12em; color: var(--cyan);
+    margin-left: 10px; vertical-align: 4px;
+  }
+  .lead {
+    margin: 0 0 16px; max-width: 780px; color: var(--muted); font-size: 14px; line-height: 1.8;
+  }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+  .badges span {
+    font-size: 11px; letter-spacing: .06em; color: #a9c6d4;
+    padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px;
+    background: rgba(18, 30, 40, .55);
+  }
+  .badges span.hot { color: #ffd9a8; border-color: rgba(255, 155, 69, .35); background: rgba(60, 32, 12, .35); }
+
+  /* ---------- Layout ---------- */
+  .layout { display: grid; grid-template-columns: 640px minmax(0, 1fr); gap: 22px; align-items: start; }
+  .card {
+    background: linear-gradient(180deg, rgba(15, 24, 33, .94), rgba(8, 13, 19, .94));
+    border: 1px solid var(--line); border-radius: 18px;
+    box-shadow: 0 20px 55px rgba(0, 0, 0, .45);
+  }
+  .stage-card { padding: 12px 12px 14px; }
+  .stage-wrap {
+    position: relative; width: 640px; height: 480px; border-radius: 14px; overflow: hidden;
+    background: #04070b;
+    box-shadow: 0 0 0 1px rgba(140, 210, 225, .12), 0 18px 45px rgba(0, 0, 0, .55);
+  }
+  #cv { display: block; width: 640px; height: 480px; }
+  .stage-meta {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 12px 6px 2px; font-size: 12px; color: var(--muted);
+  }
+  .stage-meta b { color: #dbe9f2; font-weight: 500; }
+  .stage-meta .dot-sep { color: var(--faint); margin: 0 6px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 7px; padding: 10px 4px 2px; }
+  .controls button {
+    appearance: none; border: 1px solid rgba(120, 170, 190, .2); cursor: pointer;
+    background: rgba(16, 26, 36, .9); color: #b7c9d5;
+    font: inherit; font-size: 12px; padding: 6px 11px; border-radius: 999px;
+    transition: all .15s ease; font-family: inherit;
+  }
+  .controls button:hover { border-color: rgba(94, 231, 224, .45); color: #eaf7f7; }
+  .controls button.on { border-color: var(--cyan); color: #c9fffb; background: rgba(24, 64, 66, .55); }
+  .controls button.toggle.on { border-color: #a889ff; color: #d9ccff; background: rgba(48, 34, 78, .55); }
+  .controls .sp { flex: 1; }
+  .hint { padding: 8px 6px 0; font-size: 11px; color: var(--faint); line-height: 1.6; }
+  .hint kbd {
+    font-family: ui-monospace, Consolas, monospace; font-size: 10px;
+    border: 1px solid rgba(140, 170, 190, .22); border-radius: 4px; padding: 0 4px; color: #9fb5c3;
+  }
+
+  /* ---------- Spec panel ---------- */
+  .spec { padding: 20px 20px 18px; }
+  .spec h2 { margin: 0 0 4px; font-size: 16px; letter-spacing: .04em; font-weight: 700; }
+  .spec h2 small { font-size: 10px; letter-spacing: .18em; color: var(--faint); font-weight: 600; margin-left: 8px; }
+  .spec p { margin: 8px 0 14px; font-size: 12.5px; color: var(--muted); line-height: 1.75; }
+  .spec h3 {
+    margin: 16px 0 8px; font-size: 11px; letter-spacing: .16em; color: var(--cyan);
+    font-weight: 600; text-transform: uppercase;
+  }
+  .kv { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+  .kv li { display: grid; grid-template-columns: 74px 1fr; gap: 8px; font-size: 12px; line-height: 1.65; }
+  .kv .k { color: var(--faint); }
+  .kv .v { color: #bccdd8; }
+  .kv code, .mono { font-family: ui-monospace, Consolas, "SFMono-Regular", monospace; font-size: 11px; color: #9fe8e2; }
+  .swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .sw {
+    display: flex; align-items: center; gap: 7px; padding: 5px 7px; border-radius: 8px;
+    background: rgba(16, 26, 35, .7); border: 1px solid rgba(120, 160, 180, .1);
+  }
+  .sw i { width: 14px; height: 14px; border-radius: 4px; flex: 0 0 auto; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+  .sw b { display: block; font-size: 10.5px; font-weight: 600; color: #c9d8e2; line-height: 1.25; }
+  .sw em { display: block; font-style: normal; font-size: 9px; color: var(--faint); font-family: ui-monospace, Consolas, monospace; line-height: 1.2; }
+  .note {
+    margin-top: 14px; padding: 9px 11px; border-radius: 10px; font-size: 11.5px; line-height: 1.7;
+    background: rgba(94, 231, 224, .06); border: 1px solid rgba(94, 231, 224, .18); color: #a7cfd3;
+  }
+  .note b { color: #d8fbf8; font-weight: 600; }
+
+  /* ---------- Key frames ---------- */
+  section.block { margin-top: 24px; }
+  .block-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+  .block-head h2 { margin: 0; font-size: 17px; letter-spacing: .03em; font-weight: 700; }
+  .block-head small { font-size: 10px; letter-spacing: .2em; color: var(--faint); font-weight: 600; }
+  .frames-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+  .frame {
+    padding: 8px 8px 10px; cursor: pointer; transition: transform .15s ease, border-color .15s ease;
+  }
+  .frame:hover { transform: translateY(-2px); border-color: var(--line-strong); }
+  .frame canvas { display: block; width: 100%; height: auto; border-radius: 10px; background: #04070b; }
+  .frame .cap { padding: 8px 4px 0; }
+  .frame .cap b { display: block; font-size: 12.5px; color: #e4eff6; font-weight: 600; }
+  .frame .cap span { display: block; font-size: 10.5px; color: var(--faint); margin-top: 1px; line-height: 1.5; }
+  .frame .tag {
+    display: inline-block; font-size: 9.5px; letter-spacing: .06em; padding: 1px 6px; border-radius: 999px;
+    margin-bottom: 5px; border: 1px solid currentColor; opacity: .85;
+  }
+
+  /* ---------- Bottom detail cards ---------- */
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .detail { padding: 18px 20px 16px; }
+  .detail h2 { margin: 0 0 12px; font-size: 15px; letter-spacing: .03em; }
+  .detail h2 small { font-size: 10px; letter-spacing: .18em; color: var(--faint); font-weight: 600; margin-left: 8px; }
+  .fx-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+  .fx-list li { font-size: 12px; color: #aebfca; line-height: 1.65; padding-left: 30px; position: relative; }
+  .fx-list li .n {
+    position: absolute; left: 0; top: 1px; width: 20px; height: 20px; border-radius: 6px;
+    font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+    background: rgba(94, 231, 224, .1); color: var(--cyan); border: 1px solid rgba(94, 231, 224, .22);
+  }
+  .fx-list li b { color: #e6f2f8; font-weight: 600; }
+  .fx-list li em { font-style: normal; color: var(--green); }
+  .fx-list li.boost .n { background: rgba(255, 75, 216, .1); color: #ff86e6; border-color: rgba(255, 75, 216, .28); }
+  .fx-list li.warn .n { background: rgba(247, 182, 74, .1); color: var(--amber); border-color: rgba(247, 182, 74, .26); }
+  .map-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .map-table th { text-align: left; color: var(--faint); font-weight: 500; padding: 0 8px 7px 0; border-bottom: 1px solid rgba(120, 160, 180, .12); font-size: 10px; letter-spacing: .08em; }
+  .map-table td { padding: 7px 8px 7px 0; border-bottom: 1px solid rgba(120, 160, 180, .07); color: #aebfca; vertical-align: top; line-height: 1.55; }
+  .map-table td:first-child { color: #d7e6ef; white-space: nowrap; font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; }
+  .map-table tr:last-child td { border-bottom: 0; }
+  .foot {
+    margin-top: 26px; padding-top: 14px; border-top: 1px solid rgba(120, 160, 180, .1);
+    font-size: 11px; color: var(--faint); display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+
+  @media (max-width: 720px) {
+    .frames-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 1080px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .stage-wrap { width: 100%; height: auto; aspect-ratio: 4 / 3; }
+    #cv { width: 100%; height: 100%; }
+    .frames-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .grid2 { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow">NBDASH · MULTITHEME · THEME CONCEPT 04</div>
+    <h1>PURE <span>纯净仪表</span></h1>
+    <p class="lead">
+      只保留三件事：<b>车速</b>、<b>功率</b>、<b>连接状态</b>。一条 280° 主弧 + 底部双向功率弧承载读数，
+      把 APEX 竞速舱的粒子、辉光与点火扫表浓缩成更克制的光。没有档位、电量、续航、车模——留白就是仪表的一部分。
+    </p>
+    <div class="badges">
+      <span>320 × 240 QLCD</span>
+      <span>LVGL 7.4</span>
+      <span>theme id: pure</span>
+      <span>JBM96 车速数字</span>
+      <span class="hot">固定配方 · 不支持配色/图片自定义</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="layout">
+      <div class="card stage-card">
+        <div class="stage-wrap"><canvas id="cv" width="640" height="480"></canvas></div>
+        <div class="stage-meta">
+          <span><b id="phaseTxt">—</b></span>
+          <span><span id="stateTxt">640×480 预览 · 2× 等比</span><span class="dot-sep">/</span><span id="clockTxt">0.0s</span></span>
+        </div>
+        <div class="controls" id="controls"></div>
+        <div class="hint">
+          演示与 <span class="mono">thm_demo.lua</span> 同一 34s 时间轴（锁车 → 解锁点火 → 加速 → 巡航 → 全油门 Boost → 动能回收 → 离线 → 恢复在线）。
+          点击下方关键帧可跳到对应时刻；<kbd>暂停</kbd> 后可细看某一帧。
+        </div>
+      </div>
+
+      <aside class="card spec">
+        <h2>设计说明 <small>DESIGN NOTES</small></h2>
+        <p>
+          <b>纯净仪表</b>是一种“减法”主题：仪表盘上只保留与骑行当下最相关的两个物理量，以及车辆是否在线。
+          速度用大圆弧 + 96px 数字做主视觉；功率用同心的底部小弧做双向指示（右驱左回收）+ 数字；状态收进顶部一行。
+        </p>
+
+        <h3>版式与尺寸（320×240）</h3>
+        <ul class="kv">
+          <li><span class="k">主弧圆心</span><span class="v"><code>(160, 122)</code> · 半径 <code>R=84</code> · 线宽 <code>6</code> · <code>280°</code>（130°→50°，开口朝下）</span></li>
+          <li><span class="k">刻度点</span><span class="v">外圈 <code>r=96.5</code> 共 9 颗，每 10 km/h 一颗；≥62 km/h 为红线区</span></li>
+          <li><span class="k">车速数字</span><span class="v">JBM96 固定 2 位（十位前导零作幽灵位），字形中心 <code>y≈103</code>；下方 <code>km/h</code> <code>y≈147</code></span></li>
+          <li><span class="k">功率弧</span><span class="v">与主弧同心同半径，底部 <code>58°→122°</code>（64°），<code>90°</code> 为零点，右驱左回收；<b>表底：驱动 3.0 kW / 回收 1.0 kW</b>（数字仍显示实际值，弧满量程饱和）</span></li>
+          <li><span class="k">功率读数</span><span class="v"><code>y≈177</code> 基线：数值 22px + 小号单位 <code>kW</code>，回收时前缀小字「回收」</span></li>
+          <li><span class="k">状态行</span><span class="v">顶部居中 <code>y≈11.5</code>：2.3px 呼吸点 + 12px 短文案，只表达连接状态</span></li>
+          <li><span class="k">动效画布</span><span class="v">中心圆 <code>224×224</code>（r≤112）：粒子、刻度点、功率弧填充、心跳/引导珠；弧后辉光用 3 层 LVGL arc 对象（22/14/8px）实现</span></li>
+        </ul>
+
+        <h3>配色（固定）</h3>
+        <div class="swatches">
+          <div class="sw"><i style="background:#04070b"></i><div><b>墨黑底</b><em>#04070B</em></div></div>
+          <div class="sw"><i style="background:#17232e"></i><div><b>轨道</b><em>#17232E</em></div></div>
+          <div class="sw"><i style="background:#f4f9fc"></i><div><b>冷白数字</b><em>#F4F9FC</em></div></div>
+          <div class="sw"><i style="background:#5ee7e0"></i><div><b>冰青 · 主色</b><em>#5EE7E0</em></div></div>
+          <div class="sw"><i style="background:#f7b64a"></i><div><b>琥珀 · 中高速</b><em>#F7B64A</em></div></div>
+          <div class="sw"><i style="background:#ff5060"></i><div><b>赤红 · 红线</b><em>#FF5060</em></div></div>
+          <div class="sw"><i style="background:#ff9b45"></i><div><b>驱动橙 · 功率</b><em>#FF9B45</em></div></div>
+          <div class="sw"><i style="background:#3fdc9a"></i><div><b>回收绿 · 回充</b><em>#3FDC9A</em></div></div>
+          <div class="sw"><i style="background:#ff4bd8"></i><div><b>Boost 紫红</b><em>#FF4BD8</em></div></div>
+        </div>
+
+        <div class="note">
+          <b>边界：</b>不显示档位 / 电量 / 电压 / 电流 / 续航 / 里程 / 车模 / 锁车图标；
+          锁车与怠速统一为「零速心跳」画面，解锁瞬间用点火扫表提示进入仪表，不单独建锁车场景。
+        </div>
+      </aside>
+    </section>
+
+    <section class="block">
+      <div class="block-head"><h2>关键帧</h2><small>KEY FRAMES · 点击可跳到主预览</small></div>
+      <div class="frames-grid" id="frames"></div>
+    </section>
+
+    <section class="block grid2">
+      <div class="card detail">
+        <h2>动效清单 <small>FX · 参考 APEX 座舱并增强</small></h2>
+        <ul class="fx-list">
+          <li><span class="n">01</span><b>点火扫表自检</b>（0.68s）：解锁/进入仪表时，主弧 0→满→0 往返扫过，外圈刻度逐颗点亮；车速数字显示 <b>88</b>、功率显示「自检」，功率弧从零点向两侧展开又收回。</li>
+          <li class="boost"><span class="n">02</span><b>弧后辉光</b>：主弧背后叠 3 层宽弧（26/18/10px）做柔光；随速度增亮，Boost 时转为<b>紫红</b>并以 13 rad/s 节奏呼吸。</li>
+          <li class="boost"><span class="n">03</span><b>粒子速度线</b>：加速/行驶时自圆心两侧向外掠出，速度越高越密越快；功率 ≥ 2 kW 或加速度 &gt; 2.5 km/h/s 时粒子转为<b>紫红</b>。<em>回收时</em>换成绿色能量线向心收束。</li>
+          <li><span class="n">04</span><b>刻度逐颗点亮</b>：9 颗刻度点随车速依次点亮并带小光晕；≥62 km/h 进入红线区，弧、刻度与车速数字同步 3.5Hz 红/白闪烁。</li>
+          <li><span class="n">05</span><b>零速心跳</b>：车速低于 1 km/h 时，主弧起点（130°）一颗冰青光点缓慢呼吸（约 0.54Hz 正弦），锁车时亮度略降。</li>
+          <li class="warn"><span class="n">06</span><b>离线降级</b>：断链后读数退为 <code>--</code>，粒子与心跳停止，轨道压暗；顶部状态点改为琥珀色 2Hz 闪烁并显示「离线 · 重连中」。</li>
+          <li><span class="n">07</span><b>功率弧与读数</b>：驱动时右侧橙弧自零点外扩（表底 <b>3.0 kW</b>）、读数橙色；回收时左侧绿弧外扩（表底 <b>1.0 kW</b>）、读数绿色并带「回收」前缀；弧端有发光引导珠（达表底后饱和，数字仍按实际功率显示）。</li>
+        </ul>
+      </div>
+
+      <div class="card detail">
+        <h2>LVGL 落地映射 <small>IMPLEMENTATION MAP</small></h2>
+        <table class="map-table">
+          <thead><tr><th>控件 / 资源</th><th>用途</th></tr></thead>
+          <tbody>
+            <tr><td>arc × 3~4</td><td>主弧轨道、功率弧轨道、主弧进度；辉光用宽线宽低透明度 arc 对象（或画布）垫底</td></tr>
+            <tr><td>canvas 224×224</td><td>zbuff <code>224×224×16</code>：刻度点、粒子速度线、弧后辉光、功率弧双向填充、心跳/引导珠</td></tr>
+            <tr><td>label × 4</td><td>车速两位（JBM96 分位布局或固定宽度 label）、<code>km/h</code>（z12）、功率读数（z22 + z12）、状态（z12）</td></tr>
+            <tr><td>opposans_m_12/16/22</td><td>单位、状态、功率读数；JBM96 继续复用 <code>/luadb/JBM96.bin</code></td></tr>
+            <tr><td>caps</td><td><code>colors=false, images=false</code>：固定配色与版式，配置页自动隐藏个性化卡片</td></tr>
+            <tr><td>接口</td><td><code>id="pure"</code> / <code>name="纯净"</code> / <code>thm_pure.lua</code>；仅用 <code>updateDash</code> 的 speed / power，<code>dashClear</code> / <code>setSta</code> 驱动离线与状态；无锁车场景，<code>carFx</code> 可省略</td></tr>
+            <tr><td>性能约束</td><td>粒子上限 38、速率上限 70/s；静态无变化帧不重绘画布；仅 0 速心跳按 ~9Hz 刷新；销毁时 canvas 信号回调换空函数 + <code>obj_del(root)</code></td></tr>
+            <tr><td>register</td><td><code>ui.lua</code>：<code>THEME_ORDER</code> 加 <code>"pure"</code>、<code>THEME_META</code> 加条目、<code>requireTheme</code> 加写死 <code>require "thm_pure"</code> 分支</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="foot">
+      <span>设计稿 v1 · 仅浏览器预览，尚未写入 <span class="mono">thm_pure.lua</span> / <span class="mono">ui.lua</span></span>
+      <span>确认版式与动效后开始实现，并用 <span class="mono">previews/_dryrun.py</span> 补干跑用例</span>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ============================================================
+   * 常量 · 与拟实现的 thm_pure.lua 保持一致
+   * ============================================================ */
+  var W = 320, H = 240;
+  var CX = 160, CY = 122;
+  var R = 84, RING_W = 6;
+  var A0 = 130, SWEEP = 280;          // 主弧: 130° → 410°(=50°) 顺时针
+  var SPD_MAX = 80, REDLINE = 62;
+  var PWR_D = 3000, PWR_R = 1000;     // 驱动 / 回收 表底 W
+  var PWR_A0 = 58, PWR_A1 = 122, PWR_MID = 90;
+  var TICK_R = 96.5;
+  var BOOT_MS = 680, CYCLE = 34;
+  var D2R = Math.PI / 180, TAU = Math.PI * 2;
+
+  var PAL = {
+    bg: 0x04070b, track: 0x17232e, trackDim: 0x101922, redtrack: 0x3b1a22,
+    text: 0xf4f9fc, sub: 0xb9c7d2, dim: 0x7b8c9b, ghost: 0x34434f,
+    accent: 0x5ee7e0, amber: 0xf7b64a, green: 0x3fdc9a,
+    orange: 0xff9b45, red: 0xff5060, boost: 0xff4bd8, spark: 0xd6fbf6
+  };
+
+  var SANS = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
+  var NUMF = 'Bahnschrift, "DIN Alternate", "Arial Narrow", "Consolas", monospace';
+  var SPD_FONT = '700 96px ' + NUMF;
+
+  function hex(n) { return '#' + ('000000' + (n >>> 0).toString(16)).slice(-6); }
+  function rgba(n, a) {
+    a = Math.max(0, Math.min(1, a));
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a.toFixed(3) + ')';
+  }
+  function mixHex(a, b, t) {
+    var ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    var br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    var r = Math.round(ar + (br - ar) * t), g = Math.round(ag + (bg - ag) * t), bl = Math.round(ab + (bb - ab) * t);
+    return (r << 16) | (g << 8) | bl;
+  }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function polar(r, deg) { var a = deg * D2R; return [CX + r * Math.cos(a), CY + r * Math.sin(a)]; }
+  function tierOf(v) { return v >= REDLINE ? PAL.red : (v >= 45 ? PAL.amber : PAL.accent); }
+  function mkRng(seed) {
+    var a = (seed || 1) >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ============================================================
+   * 虚拟遥测时间轴（与 thm_demo.lua 一致）
+   * ============================================================ */
+  function smoothSeg(t, t0, t1, a, b) {
+    var u = clamp((t - t0) / (t1 - t0), 0, 1);
+    return lerp(a, b, u * u * (3 - 2 * u));
+  }
+  function snap(t) {
+    t = ((t % CYCLE) + CYCLE) % CYCLE;
+    if (t >= 29 && t < 32) return { off: true, speed: 0, power: 0, locked: false };
+    var locked = false, speed = 0, power = 0;
+    if (t < 3) { locked = true; }
+    else if (t < 5) { /* 解锁待机 */ }
+    else if (t < 12) {
+      speed = smoothSeg(t, 5, 12, 0, 58) + 1.2 * Math.sin((t - 5) * 1.6);
+      power = smoothSeg(t, 5, 11.5, 900, 2600) + 90 * Math.sin((t - 5) * 2.0);
+    } else if (t < 16) {
+      speed = 58 + 2.0 * Math.sin((t - 12) * 1.0);
+      power = 900 + 110 * Math.sin((t - 12) * 1.5);
+    } else if (t < 22) {
+      speed = smoothSeg(t, 16, 18.6, 58, 76) + 1.4 * Math.sin((t - 18.6) * 1.4);
+      power = 4200 + 180 * Math.sin((t - 16) * 1.8);
+    } else if (t < 26) {
+      speed = smoothSeg(t, 22, 26, 74, 16) + 1.0 * Math.sin((t - 22) * 1.5);
+      power = -(300 + 900 * clamp((t - 22) / 3.2, 0, 1)) + 40 * Math.sin((t - 22) * 2.0);
+    } else if (t < 29) {
+      speed = 24 + 1.8 * Math.sin((t - 26) * 1.2);
+      power = 430 + 50 * Math.sin((t - 26) * 1.8);
+    } else {
+      speed = smoothSeg(t, 32, 34, 0, 22) + 1.0 * Math.sin((t - 32) * 1.5);
+      power = smoothSeg(t, 32, 34, 0, 620);
+    }
+    return { off: false, speed: speed, power: power, locked: locked };
+  }
+  function phaseName(t) {
+    t = ((t % CYCLE) + CYCLE) % CYCLE;
+    if (t < 3) return '锁车驻车 · 零速心跳';
+    if (t < 5) return '解锁待机 · 点火扫表';
+    if (t < 12) return '加速 0 → 58 km/h';
+    if (t < 16) return '巡航 58 km/h';
+    if (t < 22) return '全油门 76 km/h · Boost';
+    if (t < 26) return '动能回收 · 绿色向心';
+    if (t < 29) return '低电巡航 24 km/h';
+    if (t < 32) return '离线 · 自动重连中';
+    return '恢复在线';
+  }
+
+  /* ============================================================
+   * 状态推进（缓动 / 粒子 / 扫表）
+   * ============================================================ */
+  function mkState() {
+    return {
+      t: 0, tAnim: 0, spd: 0, spdT: 0, pw: 0, pwT: 0,
+      accel: 0, prevSpd: 0, boost: false,
+      bootMs: 0, stale: false, locked: true, lockKnown: false,
+      parts: [], fxAcc: 0, blinkT: 0, rng: Math.random,
+      dataFrame: 0, paused: false
+    };
+  }
+
+  function spawnPart(S, mode, k) {
+    var rnd = S.rng;
+    var side = rnd() < 0.5 ? -1 : 1;
+    var y = CY + (-46 + rnd() * 84);
+    if (mode === 2) {
+      var r = 62 + rnd() * 20;
+      S.parts.push({
+        x: CX + side * r, y: y,
+        vx: -side * (180 + 220 * rnd()), vy: (CY - y) * 0.6,
+        age: 0, life: 0.24 + 0.26 * rnd(), a0: 170 + 85 * rnd(),
+        w: rnd() < 0.34 ? 2.7 : 1.9, mode: 2
+      });
+    } else {
+      S.parts.push({
+        x: CX + side * (26 + rnd() * 24), y: y,
+        vx: side * (150 + 560 * k) * (0.70 + 0.60 * rnd()),
+        vy: (rnd() - 0.5) * 90 * (0.3 + k),
+        age: 0, life: 0.22 + 0.30 * rnd(), a0: 180 + 75 * rnd(),
+        w: rnd() < 0.34 ? 2.6 : 1.8, mode: 1
+      });
+    }
+  }
+
+  function stepParticles(S, dt, mode, k, pw) {
+    var acc = S.fxAcc;
+    if (mode === 1 || mode === 2) {
+      var rate = mode === 2 ? 24 + 28 * Math.min(Math.abs(pw), 5000) / 1000 : 10 + 78 * k;
+      if (rate > 86) rate = 86;
+      acc += rate * dt;
+      while (acc >= 1) {
+        acc -= 1;
+        if (S.parts.length < 46) spawnPart(S, mode, k);
+      }
+    }
+    var ps = S.parts;
+    for (var i = ps.length - 1; i >= 0; i--) {
+      var p = ps[i];
+      p.age += dt;
+      if (p.age >= p.life) { ps.splice(i, 1); continue; }
+      var m = 1 + (p.mode === 2 ? 0.25 : 0.55) * dt;
+      p.vx *= m; p.vy *= m;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      var dx = p.x - CX, dy = p.y - CY;
+      if (dx * dx + dy * dy > 116 * 116) ps.splice(i, 1);
+    }
+    return acc;
+  }
+
+  function stepDyn(S, dt) {
+    S.tAnim += dt;
+    if (S.stale) {
+      S.spd += (0 - S.spd) * (1 - Math.exp(-dt * 11));
+      S.pw += (0 - S.pw) * (1 - Math.exp(-dt * 7));
+      return;
+    }
+    S.spd += (S.spdT - S.spd) * (1 - Math.exp(-dt * 11));
+    S.pw += (S.pwT - S.pw) * (1 - Math.exp(-dt * 7));
+    if (S.bootMs > 0) {
+      S.bootMs -= dt * 1000;
+      if (S.bootMs < 0) S.bootMs = 0;
+    }
+    var dv = S.spd - S.prevSpd;
+    S.prevSpd = S.spd;
+    var acc = dt > 0 ? dv / dt : 0;
+    S.accel += (acc - S.accel) * (1 - Math.exp(-dt * 5));
+    S.boost = (S.accel > 2.5) || (S.pwT > 2000);
+    if (S.spd >= REDLINE && !S.locked) S.blinkT += dt; else S.blinkT = 0;
+
+    if (S.bootMs > 0) { S.parts = []; S.fxAcc = 0; return; }
+    var mode = S.pw < -150 ? 2 : (S.spd > 1.5 ? 1 : 0);
+    S.fxAcc = stepParticles(S, dt, mode, clamp(S.spd / 70, 0, 1), S.pw);
+  }
+
+  function feed(S) {
+    var sn = snap(S.t);
+    if (sn.off) {
+      if (!S.stale) {
+        S.stale = true;
+        S.spd = 0; S.spdT = 0; S.pw = 0; S.pwT = 0;
+        S.parts = []; S.fxAcc = 0; S.accel = 0; S.prevSpd = 0;
+        S.blinkT = 0; S.bootMs = 0;
+      }
+      return;
+    }
+    S.stale = false;
+    var wasLocked = S.locked;
+    S.locked = sn.locked;
+    S.spdT = sn.speed;
+    S.pwT = sn.power;
+    if (!S.lockKnown) {
+      S.lockKnown = true;
+    } else if (wasLocked && !sn.locked && S.bootMs <= 0) {
+      S.bootMs = BOOT_MS;          // 解锁 → 点火扫表
+      S.parts = []; S.fxAcc = 0;
+    }
+  }
+
+  function simulateTo(tEnd, tStart, seed) {
+    var S = mkState();
+    S.rng = mkRng(seed || 1);
+    S.t = tStart;
+    var sn = snap(tStart);
+    if (sn.off) {
+      S.stale = true; S.locked = false; S.lockKnown = true;
+    } else {
+      S.stale = false; S.lockKnown = true; S.locked = sn.locked;
+      S.spd = sn.speed; S.spdT = sn.speed; S.pw = sn.power; S.pwT = sn.power;
+      S.prevSpd = sn.speed;
+      S.boost = sn.power > 2000;
+    }
+    var dt = 1 / 60, t = tStart;
+    while (t < tEnd - 1e-9) {
+      var step = Math.min(dt, tEnd - t);
+      t += step; S.t = t;
+      var s2 = snap(t);
+      if (s2.off) {
+        if (!S.stale) {
+          S.stale = true;
+          S.spd = 0; S.spdT = 0; S.pw = 0; S.pwT = 0; S.parts = []; S.fxAcc = 0;
+        }
+      } else {
+        S.stale = false; S.locked = s2.locked;
+        S.spdT = s2.speed; S.pwT = s2.power;
+        stepDyn(S, step);
+      }
+    }
+    return S;
+  }
+
+  function primeParticles(S, sec) {
+    if (S.stale || S.bootMs > 0) return;
+    var mode = S.pw < -150 ? 2 : (S.spd > 1.5 ? 1 : 0);
+    if (!mode) return;
+    var k = clamp(S.spd / 70, 0, 1);
+    var t = sec;
+    while (t > 1e-6) {
+      var d = Math.min(1 / 60, t);
+      S.fxAcc = stepParticles(S, d, mode, k, S.pw);
+      t -= d;
+    }
+  }
+
+  /* ============================================================
+   * 绘制辅助
+   * ============================================================ */
+  function strokeArc(c, r, a0, a1, w, color, alpha, cap) {
+    if (a1 <= a0 + 0.01) return;
+    c.save();
+    c.globalAlpha = alpha == null ? 1 : alpha;
+    c.strokeStyle = typeof color === 'number' ? hex(color) : color;
+    c.lineWidth = w;
+    c.lineCap = cap || 'round';
+    c.beginPath();
+    c.arc(CX, CY, r, a0 * D2R, a1 * D2R, false);
+    c.stroke();
+    c.restore();
+  }
+
+  function drawArcHalo(c, a0, a1, color, strength) {
+    if (a1 <= a0 + 0.3) return;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    var passes = [[22, 0.06], [14, 0.11], [8, 0.20]];
+    for (var i = 0; i < passes.length; i++) {
+      strokeArc(c, R, a0, a1, passes[i][0], color, clamp(passes[i][1] * strength, 0, 1));
+    }
+    c.restore();
+  }
+
+  function spacedWidth(c, str, font, spacing) {
+    c.save();
+    c.font = font;
+    var chars = Array.from(str), total = 0;
+    for (var i = 0; i < chars.length; i++) total += c.measureText(chars[i]).width + spacing;
+    c.restore();
+    return total - spacing;
+  }
+  function textSpaced(c, str, x, y, font, color, spacing, align, alpha) {
+    c.save();
+    c.font = font;
+    c.globalAlpha = alpha == null ? 1 : alpha;
+    c.fillStyle = typeof color === 'number' ? hex(color) : color;
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    var chars = Array.from(str), ws = [], total = 0;
+    for (var i = 0; i < chars.length; i++) {
+      var w = c.measureText(chars[i]).width;
+      ws.push(w); total += w + spacing;
+    }
+    total -= spacing;
+    var px = align === 'center' ? x - total / 2 : (align === 'right' ? x - total : x);
+    for (var j = 0; j < chars.length; j++) {
+      c.fillText(chars[j], px, y);
+      px += ws[j] + spacing;
+    }
+    c.restore();
+    return total;
+  }
+
+  function drawBg(c) {
+    var g = c.createRadialGradient(CX, CY - 6, 6, CX, CY, 188);
+    g.addColorStop(0, '#0a131b');
+    g.addColorStop(0.55, '#060b11');
+    g.addColorStop(1, '#04070b');
+    c.fillStyle = g;
+    c.fillRect(0, 0, W, H);
+  }
+
+  function drawBead(c, x, y, color, scale) {
+    scale = scale || 1;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    c.fillStyle = rgba(color, 0.24);
+    c.beginPath(); c.arc(x, y, 8 * scale, 0, TAU); c.fill();
+    c.fillStyle = rgba(color, 0.42);
+    c.beginPath(); c.arc(x, y, 4.6 * scale, 0, TAU); c.fill();
+    c.restore();
+    c.fillStyle = hex(mixHex(color, 0xffffff, 0.74));
+    c.beginPath(); c.arc(x, y, 2.4 * scale, 0, TAU); c.fill();
+  }
+
+  function drawParticles(c, S, k) {
+    if (!S.parts.length) return;
+    var boost = S.boost;
+    c.save();
+    c.beginPath(); c.arc(CX, CY, 112, 0, TAU); c.clip();
+    c.lineCap = 'round';
+    for (var i = 0; i < S.parts.length; i++) {
+      var p = S.parts[i];
+      var fade = clamp(p.age / 0.04, 0, 1) * clamp((p.life - p.age) / (p.life * 0.5), 0, 1);
+      var dist = Math.sqrt((p.x - CX) * (p.x - CX) + (p.y - CY) * (p.y - CY));
+      var ex = clamp((112 - dist) / 16, 0, 1);
+      var a = (p.a0 / 255) * fade * ex;
+      if (a < 0.03) continue;
+      var col = p.mode === 2 ? PAL.green : (boost ? PAL.boost : PAL.spark);
+      var tt = p.mode === 2 ? 0.04 : (0.04 + 0.035 * k);
+      var th = p.mode === 2 ? 0.02 : 0.04;
+      var xt = p.x - p.vx * tt, yt = p.y - p.vy * tt;
+      var xh = p.x - p.vx * th, yh = p.y - p.vy * th;
+      if (a > 0.26) {
+        c.strokeStyle = rgba(col, a * 0.42);
+        c.lineWidth = 1.0;
+        c.beginPath(); c.moveTo(xt, yt); c.lineTo(xh, yh); c.stroke();
+      }
+      c.strokeStyle = rgba(col, a);
+      c.lineWidth = p.w;
+      c.beginPath(); c.moveTo(xh, yh); c.lineTo(p.x, p.y); c.stroke();
+    }
+    c.restore();
+  }
+
+  function drawTicks(c, litV, tier, boost, t, opts) {
+    for (var v = 0; v <= SPD_MAX; v += 10) {
+      var deg = A0 + SWEEP * v / SPD_MAX;
+      var pt = polar(TICK_R, deg), x = pt[0], y = pt[1];
+      var isRed = v >= REDLINE;
+      var lit = !opts.stale && (v <= litV + 0.35) && (v > 0 || litV > 0.8 || opts.booting);
+      var col, alpha, rad;
+      if (opts.stale) {
+        col = mixHex(PAL.track, PAL.dim, 0.24); alpha = 0.8; rad = 1.45;
+      } else if (lit) {
+        col = isRed ? PAL.red : tier;
+        alpha = 1; rad = 1.75;
+        var glowCol = (boost && !opts.booting && !isRed) ? PAL.boost : col;
+        var gr = (boost && !opts.booting) ? 4.8 : (isRed ? 4.4 : 3.9);
+        c.save();
+        c.globalCompositeOperation = 'lighter';
+        c.fillStyle = rgba(glowCol, boost && !opts.booting ? 0.26 : 0.15);
+        c.beginPath(); c.arc(x, y, gr, 0, TAU); c.fill();
+        c.restore();
+      } else {
+        col = isRed ? mixHex(PAL.red, PAL.bg, 0.55) : mixHex(PAL.track, PAL.dim, 0.16);
+        alpha = 0.95; rad = 1.45;
+      }
+      c.fillStyle = rgba(col, alpha);
+      c.beginPath(); c.arc(x, y, rad, 0, TAU); c.fill();
+    }
+  }
+
+  function bootCurve(b) {
+    if (b < 0.45) {
+      var u = b / 0.45;
+      return 1 - (1 - u) * (1 - u);
+    }
+    var u2 = (b - 0.45) / 0.55;
+    return 1 - u2 * u2;
+  }
+
+  function drawPowerFill(c, isDrive, prop, color, boostBeam) {
+    if (prop <= 0.01) return;
+    var half = (PWR_A1 - PWR_A0) / 2;      // 32
+    var a0, a1;
+    if (isDrive) { a0 = PWR_MID - half * prop; a1 = PWR_MID; }
+    else { a0 = PWR_MID; a1 = PWR_MID + half * prop; }
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    strokeArc(c, R, a0, a1, 14, color, 0.11);
+    strokeArc(c, R, a0, a1, 8, color, 0.15);
+    c.restore();
+    strokeArc(c, R, a0, a1, 4.8, color, 1);
+    var tipA = isDrive ? a0 : a1;
+    var pt = polar(R, tipA);
+    drawBead(c, pt[0], pt[1], boostBeam ? PAL.boost : color, 0.82);
+  }
+
+  function drawPowerArc(c, S, booting, bootK) {
+    strokeArc(c, R, PWR_A0, PWR_A1, 4.8, S.stale ? PAL.trackDim : PAL.track, 1);
+    // 零点刻度点
+    var mp = polar(R, PWR_MID);
+    c.fillStyle = hex(mixHex(PAL.track, PAL.dim, S.stale ? 0.18 : 0.46));
+    c.beginPath(); c.arc(mp[0], mp[1], 1.5, 0, TAU); c.fill();
+
+    if (S.stale) return;
+    if (booting) {
+      drawPowerFill(c, true, bootK, PAL.orange, false);
+      drawPowerFill(c, false, bootK, PAL.green, false);
+      return;
+    }
+    var w = Math.round(S.pw);
+    if (w > 5) {
+      drawPowerFill(c, true, clamp(w / PWR_D, 0, 1), PAL.orange, S.boost);
+    } else if (w < -5) {
+      drawPowerFill(c, false, clamp(-w / PWR_R, 0, 1), PAL.green, false);
+    }
+  }
+
+  function drawSpeedDigits(c, S, booting) {
+    c.save();
+    c.font = SPD_FONT;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    var y = 103;
+    var xL = CX - 29, xR = CX + 29;
+
+    if (S.stale) {
+      c.fillStyle = hex(mixHex(PAL.dim, PAL.bg, 0.42));
+      c.fillText('-', xL, y);
+      c.fillText('-', xR, y);
+      c.restore();
+      return;
+    }
+    if (booting) {
+      c.fillStyle = hex(PAL.text);
+      c.fillText('8', xL, y);
+      c.fillText('8', xR, y);
+      c.restore();
+      return;
+    }
+    var v = clamp(Math.floor(S.spd + 0.5), 0, 99);
+    var str = ('0' + v).slice(-2);
+    var col = (S.locked || v === 0) ? mixHex(PAL.text, PAL.dim, 0.38) : PAL.text;
+    if (v >= REDLINE && !S.locked) {
+      var blinkRed = (Math.floor(S.blinkT * 7) % 2 === 0);
+      col = blinkRed ? PAL.red : PAL.text;
+    }
+    if (str.charAt(0) === '0') {
+      c.fillStyle = hex(mixHex(PAL.bg, PAL.text, 0.17));
+      c.fillText('0', xL, y);
+      c.fillStyle = hex(col);
+      c.fillText(str.charAt(1), xR, y);
+    } else {
+      c.fillStyle = hex(col);
+      c.fillText(str.charAt(0), xL, y);
+      c.fillText(str.charAt(1), xR, y);
+    }
+    c.restore();
+  }
+
+  function drawPowerText(c, S, booting) {
+    var yBase = 177;
+    var parts = [];
+    if (S.stale) {
+      parts = [
+        { t: '--', font: '700 22px ' + NUMF, col: mixHex(PAL.dim, PAL.bg, 0.35), gap: 3 },
+        { t: 'kW', font: '600 12px ' + SANS, col: mixHex(PAL.dim, PAL.bg, 0.2), gap: 0 }
+      ];
+    } else if (booting) {
+      parts = [{ t: '自检', font: '600 16px ' + SANS, col: PAL.sub, gap: 0 }];
+    } else {
+      var w = Math.round(S.pw);
+      if (w > 5) {
+        parts = [
+          { t: (w / 1000).toFixed(1), font: '700 22px ' + NUMF, col: PAL.orange, gap: 3 },
+          { t: 'kW', font: '600 12px ' + SANS, col: mixHex(PAL.orange, PAL.text, 0.35), gap: 0 }
+        ];
+      } else if (w < -5) {
+        parts = [
+          { t: '回收', font: '600 12px ' + SANS, col: mixHex(PAL.green, PAL.text, 0.15), gap: 4 },
+          { t: (Math.abs(w) / 1000).toFixed(1), font: '700 22px ' + NUMF, col: PAL.green, gap: 3 },
+          { t: 'kW', font: '600 12px ' + SANS, col: mixHex(PAL.green, PAL.text, 0.35), gap: 0 }
+        ];
+      } else {
+        parts = [
+          { t: '0.0', font: '700 22px ' + NUMF, col: PAL.dim, gap: 3 },
+          { t: 'kW', font: '600 12px ' + SANS, col: PAL.dim, gap: 0 }
+        ];
+      }
+    }
+    c.save();
+    c.textBaseline = 'alphabetic';
+    c.textAlign = 'left';
+    var total = 0, i;
+    for (i = 0; i < parts.length; i++) {
+      c.font = parts[i].font;
+      parts[i].w = c.measureText(parts[i].t).width;
+      total += parts[i].w + parts[i].gap;
+    }
+    var x = CX - total / 2;
+    for (i = 0; i < parts.length; i++) {
+      c.font = parts[i].font;
+      c.fillStyle = hex(parts[i].col);
+      c.fillText(parts[i].t, x, yBase);
+      x += parts[i].w + parts[i].gap;
+    }
+    c.restore();
+  }
+
+  function drawStatus(c, S, t) {
+    var stale = S.stale;
+    var text = stale ? '离线 · 重连中' : '在线';
+    var col = stale ? PAL.amber : PAL.green;
+    var txtCol = stale ? mixHex(PAL.amber, PAL.text, 0.12) : 0xa9bcc9;
+    var font = '600 12px ' + SANS, spacing = 1.2, y = 11.5;
+    var tw = spacedWidth(c, text, font, spacing);
+    var tx = CX - tw / 2 + 4;
+    var dx = tx - 10.5;
+    var coreA, glowA;
+    if (stale) {
+      var on = Math.floor(t * 4) % 2 === 0;
+      coreA = on ? 1 : 0.28;
+      glowA = on ? 0.30 : 0.05;
+    } else {
+      var pul = 0.5 + 0.5 * Math.sin(t * 3.0);
+      coreA = 0.68 + 0.32 * pul;
+      glowA = 0.13 + 0.13 * pul;
+    }
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    c.fillStyle = rgba(col, glowA);
+    c.beginPath(); c.arc(dx, y, 5.5, 0, TAU); c.fill();
+    c.restore();
+    c.fillStyle = rgba(col, coreA);
+    c.beginPath(); c.arc(dx, y, 2.3, 0, TAU); c.fill();
+    textSpaced(c, text, tx, y, font, txtCol, spacing, 'left');
+  }
+
+  function drawScene(c, S) {
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over';
+
+    drawBg(c);
+
+    var t = S.tAnim;
+    var stale = S.stale;
+    var booting = !stale && S.bootMs > 0;
+    var bootB = 0, bootK = 0;
+    if (booting) {
+      bootB = 1 - clamp(S.bootMs / BOOT_MS, 0, 1);
+      bootK = bootCurve(bootB);
+    }
+    var tier = tierOf(S.spd);
+    var k = clamp(S.spd / SPD_MAX, 0, 1);
+    var arcDeg = booting ? (A0 + SWEEP * bootK) : (A0 + SWEEP * clamp(S.spd / SPD_MAX, 0, 1));
+    var speedNow = booting ? bootK * SPD_MAX : (stale ? 0 : S.spd);
+
+    // 1) 弧后辉光
+    if (!stale) {
+      var pulse = 0.5 + 0.5 * Math.sin(t * 13);
+      if (booting) {
+        drawArcHalo(c, A0, arcDeg, PAL.accent, 0.55 + 0.22 * pulse);
+      } else if (S.spd > 0.5 || S.boost) {
+        var gc = S.boost ? PAL.boost : tier;
+        var st = 0.30 + 0.50 * k + (S.boost ? 0.30 + 0.38 * pulse : 0);
+        drawArcHalo(c, A0, arcDeg, gc, st);
+      }
+    }
+
+    // 2) 粒子速度线
+    drawParticles(c, S, clamp(S.spd / 70, 0, 1));
+
+    // 3) 外圈刻度点
+    drawTicks(c, speedNow, booting ? PAL.accent : tier, S.boost, t,
+      { stale: stale, booting: booting });
+
+    // 4) 主弧
+    if (stale) {
+      strokeArc(c, R, A0, A0 + SWEEP, RING_W, PAL.trackDim, 1);
+    } else {
+      strokeArc(c, R, A0, A0 + SWEEP, RING_W, PAL.track, 1);
+      var redA0 = A0 + SWEEP * REDLINE / SPD_MAX;
+      strokeArc(c, R, redA0, A0 + SWEEP, RING_W, PAL.redtrack, 1);
+      if (arcDeg > A0 + 0.4) {
+        var progCol = booting ? PAL.accent : tier;
+        strokeArc(c, R, A0, arcDeg, RING_W, progCol, 1);
+        strokeArc(c, R, A0, arcDeg, 1.5, mixHex(progCol, 0xffffff, 0.55), 0.55);
+        var bp = polar(R, arcDeg);
+        drawBead(c, bp[0], bp[1], (S.boost && !booting) ? PAL.boost : progCol, 1);
+      }
+    }
+
+    // 5) 零速心跳（主弧起点 130°）
+    if (!stale && !booting && S.spd < 0.8) {
+      var hb = polar(R, A0);
+      var p2 = 0.5 + 0.5 * Math.sin(t * 3.4);
+      var dimK = S.locked ? 0.72 : 1;
+      c.save();
+      c.globalCompositeOperation = 'lighter';
+      c.fillStyle = rgba(PAL.accent, (0.12 + 0.20 * p2) * dimK);
+      c.beginPath(); c.arc(hb[0], hb[1], 7.5 + 3.0 * p2, 0, TAU); c.fill();
+      c.restore();
+      c.fillStyle = rgba(mixHex(PAL.accent, 0xffffff, 0.25), (0.55 + 0.45 * p2) * dimK);
+      c.beginPath(); c.arc(hb[0], hb[1], 2.2 + 0.7 * p2, 0, TAU); c.fill();
+    }
+
+    // 6) 功率弧
+    drawPowerArc(c, S, booting, bootK);
+
+    // 7) 车速数字 + 单位
+    drawSpeedDigits(c, S, booting);
+    var unitCol = stale ? mixHex(PAL.dim, PAL.bg, 0.3)
+      : ((S.spd > 1 || booting) ? mixHex(PAL.dim, PAL.accent, 0.34) : PAL.dim);
+    textSpaced(c, 'km/h', CX, 147, '600 12px ' + SANS, unitCol, 1.1, 'center');
+
+    // 8) 功率读数
+    drawPowerText(c, S, booting);
+
+    // 9) 顶部连接状态
+    drawStatus(c, S, t);
+  }
+
+  /* ============================================================
+   * 尺寸标注（可选）
+   * ============================================================ */
+  function tag(c, text, x, y, align) {
+    c.save();
+    c.font = '500 8.5px ui-monospace, Consolas, monospace';
+    var w = c.measureText(text).width + 8;
+    var bx = align === 'right' ? x - w : x;
+    c.fillStyle = 'rgba(4,7,11,.78)';
+    c.fillRect(bx, y - 6, w, 12);
+    c.fillStyle = 'rgba(143,233,226,.9)';
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    c.fillText(text, bx + 4, y + 0.5);
+    c.restore();
+  }
+  function drawAnnot(c) {
+    c.save();
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    c.lineWidth = 0.7;
+    c.setLineDash([3, 3]);
+    c.strokeStyle = 'rgba(120,220,230,.38)';
+    // 关键圆
+    c.beginPath(); c.arc(CX, CY, R, 0, TAU); c.stroke();
+    c.strokeStyle = 'rgba(120,220,230,.22)';
+    c.beginPath(); c.arc(CX, CY, TICK_R, 0, TAU); c.stroke();
+    c.beginPath(); c.arc(CX, CY, 112, 0, TAU); c.stroke();
+    // 水平基准线
+    c.strokeStyle = 'rgba(255,255,255,.16)';
+    [11.5, 103, 147, 177, 206].forEach(function (yy) {
+      c.beginPath(); c.moveTo(0, yy); c.lineTo(W, yy); c.stroke();
+    });
+    // 圆心十字
+    c.setLineDash([]);
+    c.strokeStyle = 'rgba(94,231,224,.75)';
+    c.beginPath(); c.moveTo(CX - 6, CY); c.lineTo(CX + 6, CY); c.stroke();
+    c.beginPath(); c.moveTo(CX, CY - 6); c.lineTo(CX, CY + 6); c.stroke();
+    c.restore();
+
+    tag(c, '状态行 y=11.5', 5, 5);
+    tag(c, 'JBM96 两位 · 中心 y=103 · 字格 58', 5, 95);
+    tag(c, 'km/h y=147', 5, 147);
+    tag(c, '功率 22px · 基线 y=177', 5, 170);
+    tag(c, '主弧 R=84 · 280° (130°→50°)', 5, 229);
+    tag(c, '功率弧 R=84 · 58°→122° · 表底 3.0/1.0kW', 315, 229, 'right');
+    tag(c, 'r=96.5 刻度 ×9', 315, 34, 'right');
+  }
+
+  /* ============================================================
+   * 页面交互
+   * ============================================================ */
+  var cv = document.getElementById('cv');
+  var ctx = cv.getContext('2d');
+  var elPhase = document.getElementById('phaseTxt');
+  var elClock = document.getElementById('clockTxt');
+  var elState = document.getElementById('stateTxt');
+  var bar = document.getElementById('controls');
+
+  // 首屏直接落在“全油门 Boost”段，打开即见最强特效，随后自动循环完整 34s
+  var G = simulateTo(17.12, 16.25, 4242);
+  G.t = 17.12;
+  G.rng = Math.random;
+  G.dataFrame = 0;
+  G.paused = false;
+  var annotOn = false;
+
+  var JUMPS = [
+    { label: '锁车待机', t: 0.6 },
+    { label: '点火自检', t: 3.03, boot: true },
+    { label: '加速', t: 9.2 },
+    { label: '巡航', t: 14.15 },
+    { label: '全油门 Boost', t: 20.2 },
+    { label: '动能回收', t: 24.7 },
+    { label: '离线', t: 30.4 },
+    { label: '恢复在线', t: 32.3 }
+  ];
+
+  function jumpTo(t, opts) {
+    opts = opts || {};
+    G.t = ((t % CYCLE) + CYCLE) % CYCLE;
+    G.dataFrame = 0; G.fxAcc = 0; G.parts = []; G.accel = 0; G.blinkT = 0;
+    G.bootMs = 0; G.tAnim = 0;
+    var sn = snap(G.t);
+    if (sn.off) {
+      G.stale = true; G.locked = false; G.lockKnown = true;
+      G.spd = 0; G.spdT = 0; G.pw = 0; G.pwT = 0; G.prevSpd = 0;
+    } else {
+      G.stale = false; G.locked = sn.locked; G.lockKnown = true;
+      G.spdT = sn.speed; G.pwT = sn.power;
+      G.spd = sn.speed; G.pw = sn.power; G.prevSpd = sn.speed;
+      G.boost = sn.power > 2000;
+      if (opts.boot) {
+        G.bootMs = BOOT_MS;
+        G.parts = [];
+      } else {
+        primeParticles(G, 0.45);
+      }
+    }
+    G.paused = false;
+    syncButtons();
+  }
+
+  var btnPause, btnAnnot;
+  var jumpBtns = [];
+  JUMPS.forEach(function (j) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = j.label;
+    b.addEventListener('click', function () { jumpTo(j.t, j); });
+    bar.appendChild(b);
+    jumpBtns.push(b);
+  });
+  var sp = document.createElement('span');
+  sp.className = 'sp';
+  bar.appendChild(sp);
+
+  btnPause = document.createElement('button');
+  btnPause.type = 'button';
+  btnPause.addEventListener('click', function () {
+    G.paused = !G.paused;
+    syncButtons();
+  });
+  bar.appendChild(btnPause);
+
+  btnAnnot = document.createElement('button');
+  btnAnnot.type = 'button';
+  btnAnnot.className = 'toggle';
+  btnAnnot.textContent = '尺寸标注';
+  btnAnnot.addEventListener('click', function () {
+    annotOn = !annotOn;
+    syncButtons();
+  });
+  bar.appendChild(btnAnnot);
+
+  function syncButtons() {
+    btnPause.textContent = G.paused ? '继续播放' : '暂停';
+    btnPause.classList.toggle('on', G.paused);
+    btnAnnot.classList.toggle('on', annotOn);
+  }
+  syncButtons();
+
+  function updateHud() {
+    elPhase.textContent = G.stale ? '离线 · 自动重连中' : phaseName(G.t);
+    elClock.textContent = G.t.toFixed(1) + 's / ' + CYCLE.toFixed(1) + 's' + (G.paused ? ' · 已暂停' : '');
+    elState.textContent = (G.bootMs > 0 ? '点火自检中' : (G.stale ? '离线降级' : (G.boost ? 'Boost 特效' : '实时预览'))) + ' · 2× 等比';
+  }
+
+  /* ---------- 关键帧缩略图 ---------- */
+  var FRAME_DEFS = [
+    {
+      name: '点火自检', tag: 'SELF TEST', tagCol: '#5ee7e0',
+      sub: '0.68s · 弧 0→满→0 · 88 / 自检',
+      t: 3.03, boot: true,
+      make: function () {
+        var S = mkState();
+        S.t = 3.03; S.tAnim = 1.2; S.stale = false; S.locked = false; S.lockKnown = true;
+        S.bootMs = BOOT_MS * (1 - 0.45);
+        return S;
+      }
+    },
+    {
+      name: '巡航', tag: 'CRUISE', tagCol: '#f7b64a',
+      sub: '60 km/h · 0.9 kW · 琥珀主弧 / 淡青速度线',
+      t: 14.15,
+      make: function () { return simulateTo(14.15, 11.2, 7); }
+    },
+    {
+      name: '全油门 · Boost', tag: 'BOOST', tagCol: '#ff4bd8',
+      sub: '65 km/h · 4.3 kW · 紫红粒子 / 红线红闪',
+      t: 17.34,
+      make: function () {
+        var S = simulateTo(17.34, 16.25, 11);
+        // 固定到“红闪”相位，便于展示
+        S.blinkT = (2 * Math.floor(S.blinkT * 7 / 2) + 0.25) / 7;
+        return S;
+      }
+    },
+    {
+      name: '动能回收', tag: 'REGEN', tagCol: '#3fdc9a',
+      sub: '31 km/h · 回收 1.1 kW · 绿色向心线',
+      t: 24.7,
+      make: function () { return simulateTo(24.7, 22.3, 19); }
+    },
+    {
+      name: '离线重连', tag: 'OFFLINE', tagCol: '#f7b64a',
+      sub: '读数退为 -- · 状态点琥珀闪烁 · 轨道压暗',
+      t: 30.6, offline: true,
+      make: function () {
+        var S = simulateTo(30.6, 29.1, 3);
+        S.tAnim = 2.22;
+        return S;
+      }
+    }
+  ];
+
+  var framesEl = document.getElementById('frames');
+  FRAME_DEFS.forEach(function (fd) {
+    var card = document.createElement('div');
+    card.className = 'card frame';
+    var fc = document.createElement('canvas');
+    fc.width = 640; fc.height = 480;
+    var tagEl = document.createElement('span');
+    tagEl.className = 'tag';
+    tagEl.textContent = fd.tag;
+    tagEl.style.color = fd.tagCol;
+    var cap = document.createElement('div');
+    cap.className = 'cap';
+    cap.innerHTML = '<b>' + fd.name + '</b><span>' + fd.sub + '</span>';
+    // 缩略图: 标签在画布上方
+    card.appendChild(tagEl);
+    card.appendChild(fc);
+    card.appendChild(cap);
+    card.addEventListener('click', function () {
+      jumpTo(fd.t, { boot: !!fd.boot });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    framesEl.appendChild(card);
+
+    var S = fd.make();
+    drawScene(fc.getContext('2d'), S);
+  });
+
+  /* ---------- 主循环 ---------- */
+  var lastTs = 0;
+  function loop(ts) {
+    if (!lastTs) lastTs = ts;
+    var dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (!G.paused) {
+      G.t += dt;
+      if (G.t >= CYCLE) G.t -= CYCLE;
+      G.dataFrame++;
+      if (G.dataFrame % 5 === 0) feed(G);
+      stepDyn(G, dt);
+    }
+    drawScene(ctx, G);
+    if (annotOn) drawAnnot(ctx);
+    updateHud();
+    requestAnimationFrame(loop);
+  }
+
+  // URL 参数: ?t=24.7&pause=1 定格到某一阶段（与旧预览一致，便于截图/评审）
+  (function () {
+    var q = {};
+    location.search.replace(/[?&]([^=&]+)=([^&]*)/g, function (_, k, v) { q[k] = decodeURIComponent(v); });
+    if (q.t != null) {
+      jumpTo(parseFloat(q.t) || 0, {});
+      if (q.boot != null) {
+        G.bootMs = BOOT_MS * (1 - clamp(parseFloat(q.boot) || 0, 0, 1));
+        G.parts = []; G.fxAcc = 0;
+      }
+      if (q.pause === '1') { G.paused = true; syncButtons(); }
+    }
+    if (q.annot === '1') { annotOn = true; syncButtons(); }
+  })();
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

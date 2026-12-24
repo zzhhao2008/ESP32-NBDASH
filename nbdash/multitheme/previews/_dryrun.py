@@ -353,7 +353,7 @@ function require(name)
     if name == "sysplus" then return sysplus end
     if name == "drv" then return true end
     if LOADED[name] ~= nil then return LOADED[name] end
-    if name == "ui" or name == "thm_ntm" or name == "thm_apex" or name == "thm_def" or name == "thm_demo" then
+    if name == "ui" or name == "thm_ntm" or name == "thm_apex" or name == "thm_def" or name == "thm_pure" or name == "thm_demo" then
         local chunk, err = loadfile(name .. ".lua")
         if not chunk then error("loadfile " .. name .. " 失败: " .. tostring(err)) end
         local r = chunk()
@@ -405,9 +405,10 @@ assert(type(setSta) == "function" and type(updateDash) == "function" and type(ui
     and type(uiThemePreview) == "function" and type(uiThemeList) == "function", "全局 API 齐全")
 assert(countObjs("cont") >= 3, "默认主题应创建容器/控件")
 local list = uiThemeList()
-assert(#list == 3 and list[1].id == "ntm" and list[2].id == "apex" and list[3].id == "def", "主题列表顺序")
+assert(#list == 4 and list[1].id == "ntm" and list[2].id == "apex" and list[3].id == "def" and list[4].id == "pure", "主题列表顺序")
 assert(list[3].current == true and list[3].colors == true and list[3].images == true, "def 元数据")
 assert(list[1].colors == false and list[1].images == false, "NTM 固定配色元数据")
+assert(list[4].colors == false and list[4].images == false and list[4].name == "纯净", "PURE 固定配色元数据")
 
 -- 配置页显隐 + 状态
 configShow(true)
@@ -482,6 +483,19 @@ assert(same == true and tostring(smsg):find("当前已是") ~= nil, "重复选�
 local ok3 = uiThemeSelect("def")
 assert(ok3 == true and uiThemeCurrent() == "def" and FSKV.ui_theme == "def", "切回 def")
 assert(dashVisible() == true, "def 恢复仪表页")
+
+-- 4) def → pure（固定配色 / 不支持自定义图片）
+local ok4, msg4 = uiThemeSelect("pure")
+assert(ok4 == true and uiThemeCurrent() == "pure" and FSKV.ui_theme == "pure", "切到 pure: " .. tostring(msg4))
+assert(dashVisible() == true and cfgVisible() == false, "pure 恢复仪表页")
+local okP1, msgP1 = uiThemeApply({ accent = "ff0000" })
+assert(okP1 == false and tostring(msgP1):find("固定配色") ~= nil, "PURE 不支持配色: " .. tostring(msgP1))
+local okP2 = uiImageSave("car", "data")
+assert(okP2 == false, "PURE 不支持自定义图片")
+updateDash(info({ speed = 60, power = 2600, battery = 70 }))
+stepFrame(30)
+local ok5 = uiThemeSelect("def")
+assert(ok5 == true and uiThemeCurrent() == "def" and FSKV.ui_theme == "def", "pure 切回 def")
 stepFrame(60)
 noLogErr("B")
 assert((DOUBLEFREE or 0) == 0, "canvas 删除前未解除 _canvas_gc → zbuff 双重释放")
@@ -489,13 +503,13 @@ print("  PASS 热切换/持久化/配色图片能力/页面恢复, obj_del=" .. 
 """
 
 TEST_C = r"""
-print("== C. 一键预览: 三套主题完整 34s 虚拟时间轴 ==")
+print("== C. 一键预览: 四套主题完整 34s 虚拟时间轴 ==")
 require "ui"
 dashShow(true)
 updateDash(info({ speed = 25, power = 400, battery = 70 }))
 setSta("在线")
 local activeBefore = uiThemeCurrent()
-for _, id in ipairs({ "ntm", "apex", "def" }) do
+for _, id in ipairs({ "ntm", "apex", "def", "pure" }) do
     local taskBefore = #tasks
     local baseN = #OBJS
     local ok, msg = uiThemePreview(id)
@@ -510,7 +524,7 @@ for _, id in ipairs({ "ntm", "apex", "def" }) do
         stepFrame(1)
         frames = frames + 1
         -- 3s 进入解锁场景: APEX/默认应立即从锁车画面切到仪表盘(不等补间任务)
-        if frames == 115 and id ~= "ntm" then
+        if frames == 115 then
             local seen = {}
             for i = baseN + 1, #OBJS do
                 local o = OBJS[i]
@@ -523,8 +537,13 @@ for _, id in ipairs({ "ntm", "apex", "def" }) do
                     if vis then seen[o.text] = true end
                 end
             end
-            assert(seen["待机"], "预览 " .. id .. " 3.45s 仍在锁车画面, 未切到仪表盘")
-            assert(not seen["已锁车"], "预览 " .. id .. " 锁车层应已隐藏")
+            if id == "apex" or id == "def" then
+                assert(seen["待机"], "预览 " .. id .. " 3.45s 仍在锁车画面, 未切到仪表盘")
+                assert(not seen["已锁车"], "预览 " .. id .. " 锁车层应已隐藏")
+            elseif id == "pure" then
+                assert(seen["88"] and seen["自检"], "预览 pure 3.45s 应处于点火自检(88/自检)")
+                assert(seen["在线"], "预览 pure 应显示连接状态")
+            end
         end
     end
     assert(uiThemePreviewStatus() == nil, "预览应自动结束: " .. id)
@@ -560,7 +579,7 @@ assert(uiThemePreviewStatus() == nil and cfgVisible() == true and dashVisible() 
     "预览结束恢复配置页")
 noLogErr("C2")
 assert((DOUBLEFREE or 0) == 0, "预览销毁 canvas 未解除 _canvas_gc → zbuff 双重释放")
-print("  PASS 预览三主题全时间轴/停止/同款/配置页恢复, obj_del=" .. OBJDEL .. " anim_free=" .. ANIMFREE .. " anim_del=" .. ANIMDEL)
+print("  PASS 预览四主题全时间轴/停止/同款/配置页恢复, obj_del=" .. OBJDEL .. " anim_free=" .. ANIMFREE .. " anim_del=" .. ANIMDEL)
 """
 
 TEST_D = r"""
@@ -654,7 +673,12 @@ end
 -- GET /themes
 local j = call("GET", "/themes")
 assert(j and j.code == 1 and j.data and j.data.current == "def", "/themes 当前主题")
-assert(#j.data.themes == 3 and j.data.preview == nil, "/themes 列表")
+assert(#j.data.themes == 4 and j.data.preview == nil, "/themes 列表")
+-- POST /setTheme?id=pure（固定配色主题）
+j = call("POST", "/setTheme?id=pure", "")
+assert(j.code == 1 and uiThemeCurrent() == "pure", "POST /setTheme pure")
+j = call("POST", "/theme", '{"accent":"ff0000"}')
+assert(j.code == 0 and tostring(j.msg):find("固定配色") ~= nil, "PURE /theme POST 拒绝")
 -- POST /setTheme?id=ntm
 j = call("POST", "/setTheme?id=ntm", "")
 assert(j.code == 1 and uiThemeCurrent() == "ntm" and j.data.current == "ntm", "POST /setTheme")
@@ -681,12 +705,79 @@ assert(j.code == 1 and j.data.theme == "ntm" and j.data.preview == nil, "/info �
 print("  PASS 主题 HTTP 路由全部通过")
 """
 
+TEST_G = r"""
+print("== G. 纯净主题: 点火扫表 / 超表底功率 / 离线 / canvas 销毁 ==")
+require "ui"
+assert(uiThemeSelect("pure") == true and uiThemeCurrent() == "pure", "切到 pure")
+configShow(false)
+dashShow(true)
+setSta("在线")
+updateDash(info({ speed = 0, power = 0, locked = true }))
+stepFrame(5)
+-- 解锁 → 点火扫表（0.68s 内显示 88 / 自检）
+updateDash(info({ speed = 0, power = 0, locked = false }))
+stepFrame(5)
+local function labelVisible(txt)
+    for i = 1, #OBJS do
+        local o = OBJS[i]
+        if o.kind == "label" and not o.deleted and o.text == txt then
+            local p, vis = o.parent, true
+            while p do
+                if p.hidden then vis = false; break end
+                p = p.parent
+            end
+            if vis then return true end
+        end
+    end
+    return false
+end
+assert(labelVisible("88") and labelVisible("自检"), "pure 解锁应进入点火自检")
+stepFrame(40)
+-- 驱动超过表底 3.0kW（数字按实际显示, 弧饱和）
+updateDash(info({ speed = 76, power = 4400, locked = false }))
+stepFrame(30)
+assert(labelVisible("4.4"), "pure 驱动功率显示实际值 4.4")
+-- 回收超过表底 1.0kW
+updateDash(info({ speed = 30, power = -1300, locked = false }))
+stepFrame(30)
+assert(labelVisible("回收") and labelVisible("1.3"), "pure 回收显示 回收 1.3")
+-- 离线降级
+setSta("断开, 自动重连")
+dashClear("离线, 自动重连中…")
+stepFrame(10)
+assert(labelVisible("--") and labelVisible("离线 · 重连中"), "pure 离线应显示 -- 与离线状态")
+-- 恢复在线
+setSta("在线")
+updateDash(info({ speed = 20, power = 500, locked = false }))
+stepFrame(20)
+assert(labelVisible("在线"), "pure 恢复在线状态")
+-- 配置引导页（lazy 创建 / 状态回填 / 显隐互斥）
+configShow(true)
+assert(cfgVisible() == true and dashVisible() == false, "pure 配置页互斥")
+setCfgSta("请短按车上的 P 键", 0xf7b64a)
+refreshCfg()
+stepFrame(3)
+assert(labelVisible("首次配置"), "pure 配置页标题")
+configShow(false)
+dashShow(true)
+setSta("在线")
+stepFrame(3)
+noLogErr("G")
+assert((DOUBLEFREE or 0) == 0, "pure 运行中 canvas 双重释放")
+-- 热切换销毁 pure 实例（canvas 信号回调必须已解除）
+assert(uiThemeSelect("def") == true and uiThemeCurrent() == "def")
+stepFrame(5)
+assert((DOUBLEFREE or 0) == 0, "pure 销毁 canvas 未解除 _canvas_gc → zbuff 双重释放")
+print("  PASS 纯净主题 点火/超表底/离线/恢复/销毁")
+"""
+
 CASES = [
     ("A", TEST_A, {}),
     ("B", TEST_B, {}),
     ("C", TEST_C, {}),
     ("D", TEST_D, {"ui_theme": "ntm"}),
     ("D2", TEST_D2, {"ui_theme": "bad_id"}),
+    ("G", TEST_G, {}),
     ("E", TEST_E, {}),
     ("F", TEST_F, {}),
 ]

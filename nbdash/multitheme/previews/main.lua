@@ -4,7 +4,7 @@
 -- 用法:
 --   1. 把本文件复制成 multitheme/main.lua（或打包时直接当 main.lua 使用），
 --      与 drv.lua、ui.lua、thm_*.lua、thm_demo.lua、字体/图片一起打包；
---   2. 用下面的 THEME 指定要演示的主题（"ntm" / "apex" / "def"）；
+--   2. 用下面的 THEME 指定要演示的主题（"ntm" / "apex" / "def" / "pure"）；
 --      设为 nil 则按 fskv "ui_theme" 里已保存的主题演示；
 --   3. 线上「一键预览主题」走 ui.lua 的 uiThemePreview()，播放的就是同一份
 --      thm_demo.lua 虚拟时间轴（34s 一轮）。
@@ -16,7 +16,7 @@
 --   26~29s 低电告警(E 档 18%)          29~32s 离线(自动重连中…)
 --   32~34s 恢复在线(D 档)
 ------------------------------------------------------------
-local THEME = "ntm" -- "ntm" / "apex" / "def" / nil(按已保存配置)
+local THEME = "ntm" -- "ntm" / "apex" / "def" / "pure" / nil(按已保存配置)
 
 if THEME then
     _G.UI_THEME_FORCE = THEME
