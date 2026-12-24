@@ -3,7 +3,7 @@
 覆盖：
   A. 默认主题(def) 启动 + 全局 UI 接口转发 + 配置页/仪表盘切换
   B. 主题热切换（def → ntm → apex）+ fskv 持久化 + 配色/图片能力兜底 + 页面状态恢复
-  C. 一键预览（三套主题各跑完整 34s 虚拟时间轴 + 手动停止 + 当前主题同款预览）
+  C. 一键预览（四套主题各跑完整 34s 虚拟时间轴 + 手动停止 + 当前主题同款预览）
   D. 开机读取已保存配置 / UI_THEME_FORCE 覆盖 / 未知 id 回退默认
   E. previews/main.lua 离线演示入口连续运行 2 轮
   F. wlanfuc.lua 主题 HTTP 接口（/themes /setTheme /previewTheme /info）
@@ -179,6 +179,7 @@ lv.img_create = function(p) return newObj(p, "img") end
 lv.arc_create = function(p) return newObj(p, "arc") end
 lv.bar_create = function(p) return newObj(p, "bar") end
 lv.canvas_create = function(p) return newObj(p, "canvas") end
+lv.led_create = function(p) return newObj(p, "led") end
 
 function lv.obj_set_size(o, w, h) assert(o); assertNum(w); assertNum(h); assert(w >= 0 and h >= 0, "负尺寸"); o.w, o.h = w, h; return o end
 function lv.obj_set_pos(o, x, y) assert(o); assertNum(x); assertNum(y); o.x, o.y = x, y; return o end
@@ -209,6 +210,10 @@ function lv.obj_set_style_local_opa_scale(o, part, st, v) styleSet(o, "opa", par
 function lv.obj_set_style_local_line_width(o, part, st, v) styleSet(o, "lineWidth", part, v, function(x) assertInt(x, 0, 50, "line_width") end) end
 function lv.obj_set_style_local_line_color(o, part, st, v) styleSet(o, "lineColor", part, v, function(x) assert(type(x) == "number", "line_color") end) end
 function lv.obj_set_style_local_line_rounded(o, part, st, v) styleSet(o, "lineRounded", part, v, function(x) assert(type(x) == "boolean", "line_rounded") end) end
+function lv.obj_set_style_local_line_opa(o, part, st, v) styleSet(o, "lineOpa", part, v, function(x) assertInt(x, 0, 255, "line_opa") end) end
+function lv.obj_set_style_local_shadow_width(o, part, st, v) styleSet(o, "shadowW", part, v, function(x) assertInt(x, 0, 100, "shadow_width") end) end
+function lv.obj_set_style_local_shadow_opa(o, part, st, v) styleSet(o, "shadowOpa", part, v, function(x) assertInt(x, 0, 255, "shadow_opa") end) end
+function lv.obj_set_style_local_shadow_color(o, part, st, v) styleSet(o, "shadowColor", part, v, function(x) assert(type(x) == "number", "shadow_color") end) end
 
 local function descendsFrom(o, x)
     local p = x.parent
@@ -247,6 +252,11 @@ end
 function lv.arc_set_bg_angles(o, a, b) assert(o and o.kind == "arc"); assertInt(a, 0, 360, "bgA"); assertInt(b, 0, 360, "bgB"); o.arcBgA, o.arcBgB = a, b end
 function lv.arc_set_range(o, a, b) assert(o and o.kind == "arc"); assertInt(a); assertInt(b); o.arcMin, o.arcMax = a, b end
 function lv.arc_set_value(o, v) assert(o and o.kind == "arc" and not o.deleted); assertInt(v, 0, 100, "arc value"); o.arcVal = v end
+function lv.arc_set_angles(o, a, b) assert(o and o.kind == "arc" and not o.deleted); assertInt(a, 0, 360, "arc angA"); assertInt(b, 0, 360, "arc angB"); o.indA, o.indB = a, b end
+function lv.led_set_bright(o, b) assert(o and o.kind == "led" and not o.deleted); assertInt(b, 0, 255, "led bright"); o.bright = b end
+function lv.led_on(o) assert(o and o.kind == "led" and not o.deleted); o.bright = 255 end
+function lv.led_off(o) assert(o and o.kind == "led" and not o.deleted); o.bright = 80 end
+function lv.led_toggle(o) assert(o and o.kind == "led" and not o.deleted); o.bright = ((o.bright or 255) > 160) and 80 or 255 end
 function lv.bar_set_range(o, a, b) assert(o and o.kind == "bar"); assertNum(a); assertNum(b); o.barMin, o.barMax = a, b end
 function lv.bar_set_value(o, v, anim) assert(o and o.kind == "bar" and not o.deleted); assertNum(v); o.barVal = v end
 
@@ -706,9 +716,26 @@ print("  PASS 主题 HTTP 路由全部通过")
 """
 
 TEST_G = r"""
-print("== G. 纯净主题: 点火扫表 / 超表底功率 / 离线 / canvas 销毁 ==")
+print("== G. 纯净主题: 原生 arc/LED / 点火扫表 / 超表底功率 / 离线 ==")
 require "ui"
 assert(uiThemeSelect("pure") == true and uiThemeCurrent() == "pure", "切到 pure")
+local function countLive(kind)
+    local n = 0
+    for _, o in ipairs(OBJS) do
+        if o.kind == kind and not o.deleted then
+            local p, dead = o, false
+            while p do
+                if p.deleted then dead = true; break end
+                p = p.parent
+            end
+            if not dead then n = n + 1 end
+        end
+    end
+    return n
+end
+assert(countLive("led") == 13, "pure 应使用 13 颗 LED(9 刻度 + 心跳 + 3 引导), got " .. countLive("led"))
+assert(countLive("canvas") == 0, "pure 不应再创建 canvas, got " .. countLive("canvas"))
+assert(countLive("arc") == 8, "pure 应使用 8 个原生 arc(2 辉光+3 主弧+3 功率), got " .. countLive("arc"))
 configShow(false)
 dashShow(true)
 setSta("在线")
@@ -763,12 +790,12 @@ dashShow(true)
 setSta("在线")
 stepFrame(3)
 noLogErr("G")
-assert((DOUBLEFREE or 0) == 0, "pure 运行中 canvas 双重释放")
+assert((DOUBLEFREE or 0) == 0, "pure 运行中不应触发 canvas 双重释放")
 -- 热切换销毁 pure 实例（canvas 信号回调必须已解除）
 assert(uiThemeSelect("def") == true and uiThemeCurrent() == "def")
 stepFrame(5)
 assert((DOUBLEFREE or 0) == 0, "pure 销毁 canvas 未解除 _canvas_gc → zbuff 双重释放")
-print("  PASS 纯净主题 点火/超表底/离线/恢复/销毁")
+print("  PASS 纯净主题 原生 arc/LED 点火/超表底/离线/恢复/销毁")
 """
 
 CASES = [

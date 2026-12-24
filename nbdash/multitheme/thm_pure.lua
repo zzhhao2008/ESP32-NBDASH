@@ -1,14 +1,20 @@
 ------------------------------------------------------------
--- nbdash 主题模块 · 纯净仪表 PURE（320x240, LVGL 7.4）
+-- nbdash 主题模块 · 纯净仪表 PURE（320x240, LVGL 7.4/7.11）
 --   由 multitheme/ui.lua 通过写死的 require "thm_pure" 加载。
 --   只显示：车速 / 功率 / 连接状态；固定配色，不支持自定义配色与图片。
---   每个实例独立持有控件树/画布/粒子与状态，destroy() 整体清理。
---   实例接口与其它主题一致（见 readme.md「主题模块接口」）。
+--
+--   性能版（无 canvas）：
+--     车速主弧  : LVGL arc（半径 94 / 线宽 8 / 280°）+ 2 层宽线辉光 arc
+--     功率弧    : LVGL arc ×3（底弧 + 驱动填充 + 回收填充，arc_set_angles 直接设角度）
+--     周围刻度点: 9 颗原生 LED（颜色缓存，仅点亮集合/分级变化时更新）
+--     引导珠/心跳: 原生 LED ×4（移动/亮度呼吸）
+--     速度线粒子: 10 个轻量圆角小方块（不再整屏清画布）
+--   每个实例独立持有控件树与状态，destroy() 整体清理。
 ------------------------------------------------------------
 local M = {
     id = "pure",
     name = "纯净",
-    desc = "纯净仪表：280° 速度弧 / 双向功率弧 / 粒子辉光",
+    desc = "纯净仪表：280° 速度弧 / 双向功率弧 / LED 刻度 / 粒子辉光",
     order = 4,
     caps = { colors = false, images = false },
 }
@@ -71,51 +77,72 @@ F.spd = lvgl.font_load("/luadb/JBM96.bin") or F.z22
 -- 布局常量（320×240；与 previews/pure_design.html 同一套坐标）
 ------------------------------------------------------------
 local W, H = 320, 240
-local CX, CY, R, RING_W = 160, 122, 84, 6
-local ARC_SZ = 2 * (R + RING_W / 2)                 -- 174
-local ARC_X, ARC_Y = CX - ARC_SZ / 2, CY - ARC_SZ / 2 -- 73, 35
-local A0, A_END = 130, 50                           -- 主弧 130°→50°(顺时针, 280°)
+local CX, CY = 160, 128             -- 仪表圆心（较旧版下移并放大）
+local R, RING_W = 94, 8             -- 主弧半径 94（旧 84）/ 线宽 8
+local ARC_SZ = 2 * (R + RING_W / 2) -- 196
+local ARC_X, ARC_Y = CX - ARC_SZ / 2, CY - ARC_SZ / 2 -- 62, 30
+local A0, A_END = 130, 50           -- 主弧 130°→50°(顺时针, 280°)
 local SWEEP = 280
 local SPD_MAX, SPEED_TIER, REDLINE = 80, 45, 62
-local PWR_D, PWR_R = 3000, 1000                     -- 驱动表底 3.0kW / 回收表底 1.0kW
-local PWR_A0, PWR_A1, PWR_MID = 58, 122, 90         -- 底部功率弧(64°), 90° 为零点
+local PWR_D, PWR_R = 3000, 1000     -- 驱动表底 3.0kW / 回收表底 1.0kW
+local PWR_A0, PWR_A1, PWR_MID = 58, 122, 90 -- 底部功率弧(64°), 90° 为零点
 local PWR_HALF = 32
+local PWR_W = 6
+local PWR_SZ = 2 * (R + PWR_W / 2)  -- 194（中心半径同为 R=94）
+local PWR_X, PWR_ARC_Y = CX - PWR_SZ / 2, CY - PWR_SZ / 2 -- 63, 31
 local BOOT_MS = 680
 local BLINK_HZ = 3.5
-local ACCEL_BOOST, POWER_BOOST = 2.5, 2000          -- 急加速(km/h/s) / 大功率(W) → Boost
+local ACCEL_BOOST, POWER_BOOST = 2.5, 2000 -- 急加速(km/h/s) / 大功率(W) → Boost
 
--- FX 画布：中心 224×224 圆域（覆盖 r≤112，含刻度 r=96.5）
-local FX_W, FX_H = 224, 224
-local FX_X, FX_Y = CX - 112, CY - 112               -- 48, 10
-local FX_CX, FX_CY = 112, 112
-local TICK_R = 96.5
-local FILL_ROWS = 14
-local CF_TRUE_COLOR = 4
-
--- 辉光弧（宽线宽低透明度 LVGL arc，垫在主弧之下）
---   size = 2*(R + w/2)，使 hv 中心半径恒为 R
+-- 辉光弧：2 层宽线宽低透明度弧（垫在主弧之下；尺寸 = 2*(R + w/2)）
 local GLOWS = {
-    { w = 22, size = 190, x = 65, y = 27, opa = 16 },
-    { w = 14, size = 182, x = 69, y = 31, opa = 34 },
-    { w = 8,  size = 176, x = 72, y = 34, opa = 64 },
+    { w = 24, size = 212, x = 54, y = 22, opa = 20 },
+    { w = 12, size = 200, x = 60, y = 28, opa = 52 },
+}
+
+-- 周围刻度 LED：9 颗（每 10km/h 一颗，r=103）
+local TICK_LED = 8
+local TICK_R = 103
+-- 速度线粒子：10 个轻量小方块（宽 × 高）
+local PART_DEF = {
+    { 14, 2 }, { 9, 2 }, { 16, 2 }, { 11, 3 }, { 7, 2 },
+    { 13, 2 }, { 10, 2 }, { 15, 3 }, { 8, 2 }, { 12, 2 },
 }
 
 -- 文本位置（LVGL label 以标签左上/中上对齐）
 local SPD_CELL = 58
-local SPD_X = CX - SPD_CELL                          -- 102: 两位字格起点
-local SPD_Y = 55
-local UNIT_Y = 139                                   -- "km/h" 顶边（视觉中线≈147）
-local STA_Y = 4                                      -- 顶部状态行（视觉中线≈11.5）
-local DOT_Y = 9
-local PWR_Y = 158                                    -- 功率数字 z22 顶边（基线≈177）
-local PWR_U_Y = 171                                  -- 功率单位/前缀 z12 顶边
-local PWR_NUM_R = 169                                -- 驱动/零值数字右边缘
-local PWR_NUM_R_REGEN = 178                          -- 回收数字右边缘（左侧留「回收」）
+local SPD_X = CX - SPD_CELL          -- 102: 两位字格起点
+local SPD_Y = 58
+local UNIT_Y = 142                   -- "km/h" 顶边（视觉中线≈150）
+local STA_Y = 3                      -- 顶部状态行（视觉中线≈10.5）
+local DOT_Y = 8
+local PWR_Y = 162                    -- 功率数字 z22 顶边（基线≈181）
+local PWR_U_Y = 174                  -- 功率单位/前缀 z12 顶边
+local PWR_NUM_R = 169                -- 驱动/零值数字右边缘
+local PWR_NUM_R_REGEN = 178          -- 回收数字右边缘（左侧留「回收」）
 local PWR_UNIT_X = 173
 local PWR_UNIT_X_REGEN = 182
 local PWR_PRE_X = 121
+local HB_LED = 10
+local TIP_LED = 9
+local PTIP_LED = 7
 
-local function noop() end
+local function polar(r, deg)
+    local a = math.rad(deg)
+    return CX + r * math.cos(a), CY + r * math.sin(a)
+end
+
+-- 刻度 LED 初始位置（LED 左上角）
+local TICK_DEFS = {}
+for v = 0, SPD_MAX, 10 do
+    local deg = A0 + SWEEP * v / SPD_MAX
+    local x, y = polar(TICK_R, deg)
+    TICK_DEFS[#TICK_DEFS + 1] = {
+        v = v, red = (v >= REDLINE),
+        x = math.floor(x - TICK_LED / 2 + 0.5),
+        y = math.floor(y - TICK_LED / 2 + 0.5),
+    }
+end
 
 ------------------------------------------------------------
 -- 文本估算（UTF-8）：ASCII 半宽，其它（中文/全角/间隔号）全宽
@@ -235,7 +262,7 @@ function M.new(opts)
     lvgl.obj_set_style_local_bg_color(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(C.bg))
     lvgl.obj_set_style_local_bg_opa(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
 
-    local ui = { root = root, elems = {} }
+    local ui = { root = root }
     local alive = true
     local previewMode = type(opts) == "table" and opts.preview and true or false
 
@@ -247,15 +274,13 @@ function M.new(opts)
         prevSpd = 0, accel = 0, boost = false,
         locked = true, lockKnown = false,
         bootMs = 0, blinkT = 0,
-        fxT = 0, at = 0, hbAcc = 0, fxAcc = 0,
-        fxRedraw = true, fxOn = false, fillOK = false, fillPat = nil,
-        lastCanvasWq = nil,
+        fxT = 0, at = 0, pAcc = 0,
         staRaw = "", staTxt = "在线", staKind = "on", staCol = nil,
         lastDotOpa = -1,
         cfgStaTxt = nil, cfgStaCol = nil,
     }
     local rc = {}        -- 渲染缓存（只有变化时才调 LVGL）
-    local parts = {}     -- 速度线粒子（本实例独立）
+    local parts = {}     -- 速度线粒子（轻量小方块，本实例独立）
 
     --------------------------------------------------------
     -- 基础控件辅助
@@ -278,12 +303,31 @@ function M.new(opts)
         lvgl.obj_set_style_local_text_font(o, lvgl.LABEL_PART_MAIN, lvgl.STATE_DEFAULT, f)
     end
 
+    local function setBgColor(o, c)
+        lvgl.obj_set_style_local_bg_color(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(c))
+    end
+
+    local function setHidden(o, key, hide)
+        if rc[key] ~= hide then
+            lvgl.obj_set_hidden(o, hide)
+            rc[key] = hide
+        end
+    end
+
+    -- 可选样式调用（老固件缺某个样式 API 时安全跳过）
+    local function tryStyle(name, ...)
+        local f = lvgl[name]
+        if type(f) == "function" then
+            pcall(f, ...)
+        end
+    end
+
     local function mkBox(parent, x, y, w, h, r, color)
         local o = lvgl.obj_create(parent, nil)
         lvgl.obj_set_size(o, w, h)
         lvgl.obj_set_pos(o, x, y)
         lvgl.obj_set_style_local_radius(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, r)
-        lvgl.obj_set_style_local_bg_color(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(color))
+        setBgColor(o, color)
         lvgl.obj_set_style_local_bg_opa(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
         lvgl.obj_set_style_local_border_width(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
         lvgl.obj_set_style_local_pad_all(o, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
@@ -318,382 +362,34 @@ function M.new(opts)
         return a
     end
 
-    --------------------------------------------------------
-    -- FX 画布：只用 canvas_draw_line（刻度点 / 功率弧 / 粒子 / 心跳 / 引导珠）
-    --------------------------------------------------------
-    local pts = { { 0, 0 }, { 0, 0 } }
-    -- draw_line_dsc_t 内存未清零, 所有字段必须显式赋值
-    local dsc = lvgl.draw_line_dsc_t()
-    dsc.dash_width = 0
-    dsc.dash_gap = 0
-    dsc.blend_mode = 0
-    dsc.round_start = 0
-    dsc.round_end = 0
-    dsc.raw_end = 0
-    dsc.color = lvgl.color_hex(C.spark)
-
-    local function drawLine(cv, x1, y1, x2, y2, w, opa, col)
-        local wi = math.floor(w + 0.5)
-        if wi < 1 then
-            wi = 1
-        end
-        local op = math.floor(opa + 0.5)
-        if op < 6 then
-            return
-        end
-        if op > 255 then
-            op = 255
-        end
-        pts[1][1] = math.floor(x1 + 0.5)
-        pts[1][2] = math.floor(y1 + 0.5)
-        pts[2][1] = math.floor(x2 + 0.5)
-        pts[2][2] = math.floor(y2 + 0.5)
-        dsc.color = lvgl.color_hex(col)
-        dsc.width = wi
-        dsc.opa = op
-        lvgl.canvas_draw_line(cv, pts, 2, dsc)
+    -- LED 小灯：颜色 = bg_color & shadow_color；亮度由 led_set_bright 控制
+    local function setLedColor(led, c)
+        setBgColor(led, c)
+        tryStyle("obj_set_style_local_shadow_color", led, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT,
+            lvgl.color_hex(c))
     end
 
-    -- 让 LVGL 把页面底色画进画布再读回两字节，规避 RGB565 字节序 / SWAP 差异
-    local function probePattern(buf, cv)
-        local ok, s = pcall(function()
-            buf:clear(0)
-            dsc.color = lvgl.color_hex(C.bg)
-            dsc.width = 1
-            dsc.opa = 255
-            pts[1][1], pts[1][2] = 0, 0
-            pts[2][1], pts[2][2] = 3, 0
-            lvgl.canvas_draw_line(cv, pts, 2, dsc)
-            return buf:toStr(0, 2)
-        end)
-        if ok and type(s) == "string" and #s == 2 and s ~= "\0\0" then
-            return s
-        end
-        local c = lvgl.color_hex(C.bg)
-        return string.char(c % 256, math.floor(c / 256) % 256)
+    local function mkLed(parent, size, shadowW, color, x, y)
+        local led = lvgl.led_create(parent, nil)
+        lvgl.obj_set_size(led, size, size)
+        lvgl.obj_set_pos(led, x or 0, y or 0)
+        lvgl.obj_set_style_local_radius(led, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, math.floor(size / 2))
+        lvgl.obj_set_style_local_border_width(led, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+        lvgl.obj_set_style_local_pad_all(led, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+        lvgl.obj_set_style_local_bg_opa(led, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+        tryStyle("obj_set_style_local_shadow_width", led, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, shadowW)
+        tryStyle("obj_set_style_local_shadow_opa", led, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 120)
+        setLedColor(led, color)
+        lvgl.led_set_bright(led, 255)
+        return led
     end
 
-    local function clearCanvas()
-        if ui.buf == nil then
-            return
-        end
-        if g.fillOK then
-            ui.buf:seek(0)
-            for _ = 1, FX_H / FILL_ROWS do
-                ui.buf:write(g.fillPat)
-            end
-        else
-            ui.buf:clear(0)
-        end
-    end
-
-    local function localPt(r, deg)
-        local a = math.rad(deg)
-        return FX_CX + r * math.cos(a), FX_CY + r * math.sin(a)
-    end
-
-    -- 圆点：用两笔圆头/粗线叠成（画布只提供 draw_line）
-    local function drawDot(cv, x, y, rad, opa, col)
-        local w = math.floor(rad * 2 + 0.5)
-        if w < 1 then
-            w = 1
-        end
-        drawLine(cv, x - rad, y, x + rad, y, w, opa, col)
-        drawLine(cv, x, y - rad, x, y + rad, w, opa, col)
-    end
-
-    -- 圆弧折线（画布版）：功率弧 / 引导珠
-    local function strokeArcCanvas(cv, r, a0, a1, w, opa, col, step)
-        if a1 <= a0 + 0.01 then
-            return
-        end
-        step = step or 1.5
-        local px, py = localPt(r, a0)
-        local a = a0
-        while a < a1 - 0.001 do
-            local na = a + step
-            if na > a1 then
-                na = a1
-            end
-            local nx, ny = localPt(r, na)
-            drawLine(cv, px, py, nx, ny, w, opa, col)
-            px, py = nx, ny
-            a = na
-        end
-    end
-
-    -- 刻度点几何（9 颗，每 10 km/h 一颗，r=96.5）
-    local tickDefs = {}
-    for v = 0, SPD_MAX, 10 do
-        local a = math.rad(A0 + SWEEP * v / SPD_MAX)
-        tickDefs[#tickDefs + 1] = {
-            v = v,
-            x = FX_CX + TICK_R * math.cos(a),
-            y = FX_CY + TICK_R * math.sin(a),
-            red = (v >= REDLINE),
-        }
-    end
-
-    local function canvasTicks(cv, litV, tier, o)
-        for i = 1, #tickDefs do
-            local tk = tickDefs[i]
-            local col, opa, rad = mix(C.track, C.dim, 0.16), 230, 1.5
-            if tk.red then
-                col = mix(C.red, C.bg, 0.55)
-            end
-            local lit = (not o.stale) and (tk.v <= litV + 0.35)
-                and (tk.v > 0 or litV > 0.8 or o.booting)
-            if o.stale then
-                col = mix(C.track, C.dim, 0.24)
-                opa = 200
-                rad = 1.4
-            elseif lit then
-                col = tk.red and C.red or tier
-                opa = 255
-                rad = 1.8
-                local glowCol = (o.boost and not o.booting and not tk.red) and C.boost or col
-                local gr = (o.boost and not o.booting) and 4.6 or (tk.red and 4.2 or 3.8)
-                drawDot(cv, tk.x, tk.y, gr, (o.boost and not o.booting) and 46 or 28, glowCol)
-            end
-            drawDot(cv, tk.x, tk.y, rad, opa, col)
-        end
-    end
-
-    -- 功率弧填充：驱动自零点(90°)向右(→58°) / 回收向左(→122°)
-    local function fillPower(cv, isDrive, prop, col, boostBeam)
-        if prop <= 0.01 then
-            return
-        end
-        local a0, a1
-        if isDrive then
-            a0 = PWR_MID - PWR_HALF * prop
-            a1 = PWR_MID
-        else
-            a0 = PWR_MID
-            a1 = PWR_MID + PWR_HALF * prop
-        end
-        strokeArcCanvas(cv, R, a0, a1, 12, 26, col, 1.5)
-        strokeArcCanvas(cv, R, a0, a1, 8, 40, col, 1.5)
-        strokeArcCanvas(cv, R, a0, a1, 5, 255, col, 1.5)
-        local ta = isDrive and a0 or a1
-        local tx, ty = localPt(R, ta)
-        drawDot(cv, tx, ty, 4.4, 58, col)
-        drawDot(cv, tx, ty, 2.2, 255, mix(boostBeam and C.boost or col, 0xffffff, 0.55))
-    end
-
-    local function canvasPowerArc(cv, stale, booting, bootK)
-        strokeArcCanvas(cv, R, PWR_A0, PWR_A1, 5, 255, stale and C.trackDim or C.track, 2)
-        local mx, my = localPt(R, PWR_MID)
-        drawDot(cv, mx, my, 1.4, stale and 90 or 200,
-            mix(C.track, C.dim, stale and 0.18 or 0.46))
-        if stale then
-            return
-        end
-        if booting then
-            fillPower(cv, true, bootK, C.orange, false)
-            fillPower(cv, false, bootK, C.green, false)
-            return
-        end
-        local w = math.floor(g.pw + 0.5)
-        if w > 5 then
-            fillPower(cv, true, clamp(w / PWR_D, 0, 1), C.orange, g.boost)
-        elseif w < -5 then
-            fillPower(cv, false, clamp(-w / PWR_R, 0, 1), C.green, false)
-        end
-    end
-
-    local function canvasHeartbeat(cv, pulse, dimK)
-        local hx, hy = localPt(R, A0)
-        drawDot(cv, hx, hy, 5.5 + 2.5 * pulse, (20 + 42 * pulse) * dimK, C.accent)
-        drawDot(cv, hx, hy, 1.8 + 0.8 * pulse, (120 + 135 * pulse) * dimK,
-            mix(C.accent, 0xffffff, 0.3))
-    end
-
-    -- 速度线粒子（参考 APEX 并增强）：驱动向外 / 回收向心 / Boost 转紫红
-    local MAX_PARTS = 46
-    local function spawnStreak(mode, k)
-        local side = (math.random() < 0.5) and -1 or 1
-        local y = FX_CY - 46 + math.random() * 84
-        if mode == 2 then
-            local r = 62 + math.random() * 20
-            parts[#parts + 1] = {
-                x = FX_CX + side * r, y = y,
-                vx = -side * (180 + 220 * math.random()), vy = (FX_CY - y) * 0.6,
-                age = 0, life = 0.24 + 0.26 * math.random(),
-                a0 = 170 + 85 * math.random(),
-                w = (math.random() < 0.34) and 3 or 2, mode = 2,
-            }
-        else
-            local x0 = FX_CX + side * (26 + math.random() * 24)
-            local v = (150 + 560 * k) * (0.70 + 0.60 * math.random())
-            parts[#parts + 1] = {
-                x = x0, y = y, vx = side * v, vy = (math.random() - 0.5) * 90 * (0.3 + k),
-                age = 0, life = 0.22 + 0.30 * math.random(),
-                a0 = 180 + 75 * math.random(),
-                w = (math.random() < 0.34) and 3 or 2, mode = 1,
-            }
-        end
-    end
-
-    local function stepStreaks(dt, mode, k, pw)
-        if mode == 1 or mode == 2 then
-            local rate
-            if mode == 2 then
-                rate = 24 + 28 * math.min(math.abs(pw), 5000) / 1000
-            else
-                rate = 10 + 78 * k
-            end
-            if rate > 86 then
-                rate = 86
-            end
-            g.fxAcc = g.fxAcc + rate * dt
-            while g.fxAcc >= 1 do
-                g.fxAcc = g.fxAcc - 1
-                if #parts < MAX_PARTS then
-                    spawnStreak(mode, k)
-                end
-            end
-        end
-        local i = #parts
-        while i >= 1 do
-            local p = parts[i]
-            p.age = p.age + dt
-            if p.age >= p.life then
-                table.remove(parts, i)
-            else
-                local m = 1 + ((p.mode == 2) and 0.25 or 0.55) * dt
-                p.vx = p.vx * m
-                p.vy = p.vy * m
-                p.x = p.x + p.vx * dt
-                p.y = p.y + p.vy * dt
-                local dx, dy = p.x - FX_CX, p.y - FX_CY
-                if dx * dx + dy * dy > 114 * 114 then
-                    table.remove(parts, i)
-                end
-            end
-            i = i - 1
-        end
-    end
-
-    local function drawStreaks(cv, boost, k)
-        local t2 = 0.04 + 0.035 * k
-        for i = 1, #parts do
-            local p = parts[i]
-            local fade = clamp(p.age / 0.04, 0, 1) * clamp((p.life - p.age) / (p.life * 0.5), 0, 1)
-            local dx, dy = p.x - FX_CX, p.y - FX_CY
-            local dist = math.sqrt(dx * dx + dy * dy)
-            local ex = clamp((112 - dist) / 16, 0, 1)
-            local a = p.a0 * fade * ex
-            if a > 8 then
-                local col
-                if p.mode == 2 then
-                    col = C.green
-                elseif boost then
-                    col = C.boost
-                else
-                    col = C.spark
-                end
-                local tt = (p.mode == 2) and 0.04 or t2
-                local th = (p.mode == 2) and 0.02 or 0.04
-                local xt, yt = p.x - p.vx * tt, p.y - p.vy * tt
-                local xh, yh = p.x - p.vx * th, p.y - p.vy * th
-                if a > 66 then
-                    drawLine(cv, xt, yt, xh, yh, 1, a * 0.42, col)
-                end
-                drawLine(cv, xh, yh, p.x, p.y, p.w, a, col)
-            end
-        end
-    end
-
-    local function drawFx(tier, k, o)
-        local cv = ui.cv
-        if cv == nil then
-            return
-        end
-        clearCanvas()
-        drawStreaks(cv, g.boost, k)
-        canvasTicks(cv, o.litV, tier, o)
-        canvasPowerArc(cv, false, o.booting, o.bootK)
-        if o.hb then
-            canvasHeartbeat(cv, 0.5 + 0.5 * math.sin(g.fxT * 3.4), o.locked and 0.72 or 1)
-        end
-    end
-
-    local function drawStaleCanvas()
-        local cv = ui.cv
-        if cv == nil then
-            return
-        end
-        clearCanvas()
-        canvasTicks(cv, 0, C.dim, { stale = true, booting = false, boost = false })
-        canvasPowerArc(cv, true, false, 0)
+    local function placeLed(led, cx, cy, size)
+        lvgl.obj_set_pos(led, math.floor(cx - size / 2 + 0.5), math.floor(cy - size / 2 + 0.5))
     end
 
     --------------------------------------------------------
-    -- 顶部连接状态（状态点 + 短文案，只表达连接）
-    --------------------------------------------------------
-    local function applyStatusVisual()
-        if ui.sta == nil then
-            return
-        end
-        local txt = g.staTxt or "在线"
-        if rc.staTxt ~= txt then
-            lvgl.label_set_text(ui.sta, txt)
-            alignTC(ui.sta, CX, STA_Y)
-            local tw = textWidth(txt, 12, 6)
-            local dx = math.floor(CX - tw / 2 - 10 + 0.5)
-            if dx < 2 then
-                dx = 2
-            end
-            alignTL(ui.dot, dx, DOT_Y)
-            rc.staTxt = txt
-        end
-        local dcol, tcol
-        if g.staKind == "on" then
-            dcol, tcol = C.green, C.staOnTxt
-        elseif g.staKind == "err" then
-            dcol = g.staCol or C.red
-            tcol = mix(dcol, C.text, 0.18)
-        else
-            dcol = C.amber
-            tcol = mix(C.amber, C.text, 0.12)
-        end
-        if rc.staDotCol ~= dcol then
-            lvgl.obj_set_style_local_bg_color(ui.dot, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT,
-                lvgl.color_hex(dcol))
-            rc.staDotCol = dcol
-        end
-        if rc.staTxtCol ~= tcol then
-            setColor(ui.sta, tcol)
-            rc.staTxtCol = tcol
-        end
-    end
-
-    local function tickStatus(dt)
-        if ui.dot == nil then
-            return
-        end
-        g.at = g.at + (dt or 0)
-        local opa
-        if g.staKind == "on" then
-            opa = 150 + (0.5 + 0.5 * math.sin(g.at * 3.0)) * 105
-        else
-            opa = (math.floor(g.at * 4) % 2 == 0) and 255 or 85
-        end
-        opa = math.floor(opa / 15 + 0.5) * 15
-        if opa > 255 then
-            opa = 255
-        elseif opa < 0 then
-            opa = 0
-        end
-        if opa ~= g.lastDotOpa then
-            lvgl.obj_set_style_local_opa_scale(ui.dot, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, opa)
-            g.lastDotOpa = opa
-        end
-    end
-
-    --------------------------------------------------------
-    -- 首次配置引导页
+    -- 首次配置引导页（固定配色布局）
     --------------------------------------------------------
     local function mkQR(parent, x, y, size, text)
         if not lvgl.qrcode_create then
@@ -727,13 +423,11 @@ function M.new(opts)
         lvgl.obj_set_style_local_border_width(c, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
         ui.cfg = c
 
-        -- 标题行
         mkLabel(c, "首次配置", F.z16, C.text, lvgl.ALIGN_IN_TOP_MID, 0, 4)
         mkLabel(c, "PURE", F.z12, C.accent, lvgl.ALIGN_IN_TOP_RIGHT, -10, 6)
         mkBox(c, 22, 24, 276, 1, 0, C.line)
         mkBox(c, 22, 24, 44, 1, 0, C.accent)
 
-        -- 两张二维码卡片（细边框 + 冰青角标）
         for i = 1, 2 do
             local qx = (i == 1) and 40 or 184
             mkBox(c, qx - 1, 30, QS + 2, QS + 2, 2, C.line)
@@ -821,6 +515,68 @@ function M.new(opts)
     end
 
     --------------------------------------------------------
+    -- 顶部连接状态（状态点 + 短文案，只表达连接）
+    --------------------------------------------------------
+    local function applyStatusVisual()
+        if ui.sta == nil then
+            return
+        end
+        local txt = g.staTxt or "在线"
+        if rc.staTxt ~= txt then
+            lvgl.label_set_text(ui.sta, txt)
+            alignTC(ui.sta, CX, STA_Y)
+            local tw = textWidth(txt, 12, 6)
+            local dx = math.floor(CX - tw / 2 - 10 + 0.5)
+            if dx < 2 then
+                dx = 2
+            end
+            alignTL(ui.dot, dx, DOT_Y)
+            rc.staTxt = txt
+        end
+        local dcol, tcol
+        if g.staKind == "on" then
+            dcol, tcol = C.green, C.staOnTxt
+        elseif g.staKind == "err" then
+            dcol = g.staCol or C.red
+            tcol = mix(dcol, C.text, 0.18)
+        else
+            dcol = C.amber
+            tcol = mix(C.amber, C.text, 0.12)
+        end
+        if rc.staDotCol ~= dcol then
+            setBgColor(ui.dot, dcol)
+            rc.staDotCol = dcol
+        end
+        if rc.staTxtCol ~= tcol then
+            setColor(ui.sta, tcol)
+            rc.staTxtCol = tcol
+        end
+    end
+
+    local function tickStatus(dt)
+        if ui.dot == nil then
+            return
+        end
+        g.at = g.at + (dt or 0)
+        local opa
+        if g.staKind == "on" then
+            opa = 150 + (0.5 + 0.5 * math.sin(g.at * 3.0)) * 105
+        else
+            opa = (math.floor(g.at * 4) % 2 == 0) and 255 or 85
+        end
+        opa = math.floor(opa / 15 + 0.5) * 15
+        if opa > 255 then
+            opa = 255
+        elseif opa < 0 then
+            opa = 0
+        end
+        if opa ~= g.lastDotOpa then
+            lvgl.obj_set_style_local_opa_scale(ui.dot, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, opa)
+            g.lastDotOpa = opa
+        end
+    end
+
+    --------------------------------------------------------
     -- 创建仪表盘界面（require 时即执行）
     --------------------------------------------------------
     local function buildUI()
@@ -833,32 +589,26 @@ function M.new(opts)
         lvgl.obj_set_style_local_border_width(dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
         ui.dash = dash
 
-        -- ① FX 画布（最底层）：刻度点 / 功率弧 / 粒子 / 心跳 / 引导珠
-        if zbuff and zbuff.create then
-            local okb, buf = pcall(zbuff.create, { FX_W, FX_H, 16 }, 0, zbuff.HEAP_AUTO)
-            if okb and buf then
-                local cv = lvgl.canvas_create(dash, nil)
-                lvgl.canvas_set_buffer(cv, buf, FX_W, FX_H, CF_TRUE_COLOR)
-                lvgl.obj_set_pos(cv, FX_X, FX_Y)
-                ui.buf, ui.cv = buf, cv
-                g.fxOn = true
-                g.fillPat = string.rep(probePattern(buf, cv), FX_W * FILL_ROWS)
-                g.fillOK = (type(buf.write) == "function")
-                clearCanvas()
-            else
-                log.warn("nbdash", "纯净主题: 画布申请失败, 关闭粒子/功率弧特效")
-            end
-        else
-            log.warn("nbdash", "纯净主题: zbuff 不可用, 关闭粒子/功率弧特效")
+        -- ① 速度线粒子（最底层，10 个轻量圆角小方块）
+        parts = {}
+        for i = 1, #PART_DEF do
+            local pw, ph = PART_DEF[i][1], PART_DEF[i][2]
+            local o = mkBox(dash, 0, 0, pw, ph, math.floor(ph / 2), C.spark)
+            lvgl.obj_set_hidden(o, true)
+            parts[i] = {
+                obj = o, w = pw, h = ph, active = false, hidden = true,
+                age = 0, life = 0, x = 0, y = 0, vx = 0, vy = 0,
+                px = nil, py = nil, mode = 0, col = C.spark,
+            }
         end
 
-        -- ② 弧后辉光（宽线宽低透明度，垫在主弧下）
+        -- ② 弧后辉光（2 层宽线宽低透明度 arc，垫在主弧下）
         ui.glow = {}
         for i = 1, #GLOWS do
             local gl = GLOWS[i]
             local a = mkArc(dash, gl.x, gl.y, gl.size, gl.w, A0, A_END, 0, C.accent)
             lvgl.obj_set_hidden(a, true)
-            lvgl.obj_set_style_local_opa_scale(a, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+            lvgl.obj_set_style_local_line_opa(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, 0)
             ui.glow[i] = a
         end
 
@@ -869,7 +619,38 @@ function M.new(opts)
         ui.arc = mkArc(dash, ARC_X, ARC_Y, ARC_SZ, RING_W, A0, A_END, 0, C.accent)
         lvgl.obj_set_hidden(ui.arc, true)
 
-        -- ④ 车速（JBM96 两位固定字格，前导零作幽灵位）
+        -- ④ 功率弧：原生 arc 组件（底弧 + 驱动弧 + 回收弧）
+        ui.pwrTrk = mkArc(dash, PWR_X, PWR_ARC_Y, PWR_SZ, PWR_W, PWR_A0, PWR_A1, 100, C.track)
+        ui.pwrD = mkArc(dash, PWR_X, PWR_ARC_Y, PWR_SZ, PWR_W, PWR_A0, PWR_A1, 100, C.orange)
+        lvgl.obj_set_hidden(ui.pwrD, true)
+        ui.pwrR = mkArc(dash, PWR_X, PWR_ARC_Y, PWR_SZ, PWR_W, PWR_A0, PWR_A1, 100, C.green)
+        lvgl.obj_set_hidden(ui.pwrR, true)
+        -- 零点(90°)标记小圆点
+        local zx, zy = polar(R, PWR_MID)
+        ui.pwrZero = mkBox(dash, math.floor(zx - 2 + 0.5), math.floor(zy - 2 + 0.5), 4, 4, 2,
+            mix(C.track, C.dim, 0.46))
+
+        -- ⑤ 周围刻度 LED ×9（每 10 km/h 一颗）
+        ui.ticks = {}
+        for i = 1, #TICK_DEFS do
+            local td = TICK_DEFS[i]
+            ui.ticks[i] = mkLed(dash, TICK_LED, 7, C.track, td.x, td.y)
+        end
+
+        -- ⑥ 引导珠 / 心跳 LED
+        local tipCol = mix(C.accent, 0xffffff, 0.35)
+        ui.tip = mkLed(dash, TIP_LED, 9, tipCol, 0, 0)
+        lvgl.obj_set_hidden(ui.tip, true)
+        ui.pwrTipD = mkLed(dash, PTIP_LED, 8, mix(C.orange, 0xffffff, 0.35), 0, 0)
+        lvgl.obj_set_hidden(ui.pwrTipD, true)
+        ui.pwrTipR = mkLed(dash, PTIP_LED, 8, mix(C.green, 0xffffff, 0.35), 0, 0)
+        lvgl.obj_set_hidden(ui.pwrTipR, true)
+        local hx, hy = polar(R, A0)
+        ui.hb = mkLed(dash, HB_LED, 12, C.accent,
+            math.floor(hx - HB_LED / 2 + 0.5), math.floor(hy - HB_LED / 2 + 0.5))
+        lvgl.obj_set_hidden(ui.hb, true)
+
+        -- ⑦ 车速（JBM96 两位固定字格，前导零作幽灵位）
         ui.spdGhost = mkLabel(dash, "", F.spd, C.ghost, nil)
         alignTL(ui.spdGhost, SPD_X, SPD_Y)
         ui.spdAct = mkLabel(dash, "--", F.spd, C.dim, nil)
@@ -877,7 +658,7 @@ function M.new(opts)
         ui.unit = mkLabel(dash, "km/h", F.z12, C.dim, nil)
         alignTC(ui.unit, CX, UNIT_Y)
 
-        -- ⑤ 功率读数（前缀 回收 / 数值 / 单位 kW）
+        -- ⑧ 功率读数（前缀 回收 / 数值 / 单位 kW）
         ui.pwrPre = mkLabel(dash, "回收", F.z12, mix(C.green, C.text, 0.15), nil)
         alignTL(ui.pwrPre, PWR_PRE_X, PWR_U_Y)
         lvgl.obj_set_hidden(ui.pwrPre, true)
@@ -886,7 +667,7 @@ function M.new(opts)
         ui.pwrUnit = mkLabel(dash, "kW", F.z12, C.dim, nil)
         alignTL(ui.pwrUnit, PWR_UNIT_X, PWR_U_Y)
 
-        -- ⑥ 顶部连接状态（呼吸点 + 短文案）
+        -- ⑨ 顶部连接状态（呼吸点 + 短文案）
         ui.dot = mkBox(dash, 138, DOT_Y, 5, 5, 3, C.green)
         ui.sta = mkLabel(dash, "在线", F.z12, C.staOnTxt, nil)
         alignTC(ui.sta, CX, STA_Y)
@@ -896,18 +677,61 @@ function M.new(opts)
     end
 
     --------------------------------------------------------
-    -- 渲染：重置缓存 / 离线静态帧 / 功率读数
+    -- 渲染：缓存重置 / 粒子隐藏 / 离线静态帧 / 功率读数
     --------------------------------------------------------
+    local function hideParticles()
+        for i = 1, #parts do
+            local p = parts[i]
+            if not p.hidden then
+                lvgl.obj_set_hidden(p.obj, true)
+                p.hidden = true
+            end
+            p.active = false
+        end
+        g.pAcc = 0
+    end
+
     local function resetRC()
         for k in pairs(rc) do
             rc[k] = nil
         end
         g.lastDotOpa = -1
-        g.hbAcc = 0
-        g.lastCanvasWq = nil
     end
 
     local uiTick -- 前向声明（dashShow / dashClear 会立即渲染一帧）
+
+    -- 刻度 LED：只在“点亮集合 / 颜色分级”变化时改色
+    local function renderTickLeds(litV, tier, boost, booting, stale)
+        for i = 1, #ui.ticks do
+            local td = TICK_DEFS[i]
+            local col
+            if stale then
+                col = mix(C.track, C.dim, 0.24)
+            else
+                local lit = (td.v <= litV + 0.35) and (td.v > 0 or litV > 0.8 or booting)
+                if lit then
+                    if td.red then
+                        col = C.red
+                    elseif boost and not booting then
+                        col = C.boost
+                    else
+                        col = tier
+                    end
+                else
+                    if td.red then
+                        col = mix(C.red, C.bg, 0.55)
+                    else
+                        col = mix(C.track, C.dim, 0.16)
+                    end
+                end
+            end
+            local key = "tickC" .. i
+            if rc[key] ~= col then
+                setLedColor(ui.ticks[i], col)
+                rc[key] = col
+            end
+        end
+    end
 
     local function renderStaleOnce()
         if not g.staleDirty then
@@ -926,6 +750,19 @@ function M.new(opts)
         for i = 1, #ui.glow do
             lvgl.obj_set_hidden(ui.glow[i], true)
         end
+        -- 功率弧：底弧压暗，隐藏填充弧与引导珠
+        lvgl.obj_set_style_local_line_color(ui.pwrTrk, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+            lvgl.color_hex(C.trackDim))
+        lvgl.obj_set_hidden(ui.pwrD, true)
+        lvgl.obj_set_hidden(ui.pwrR, true)
+        lvgl.obj_set_hidden(ui.pwrTipD, true)
+        lvgl.obj_set_hidden(ui.pwrTipR, true)
+        setBgColor(ui.pwrZero, mix(C.track, C.dim, 0.18))
+        -- 刻度 LED 全部压暗；隐藏心跳/速度引导珠/粒子
+        renderTickLeds(0, C.dim, false, false, true)
+        lvgl.obj_set_hidden(ui.hb, true)
+        lvgl.obj_set_hidden(ui.tip, true)
+        hideParticles()
         -- 车速：--
         lvgl.label_set_text(ui.spdGhost, "")
         lvgl.label_set_text(ui.spdAct, "--")
@@ -940,7 +777,6 @@ function M.new(opts)
         lvgl.obj_set_hidden(ui.pwrUnit, false)
         alignTL(ui.pwrUnit, PWR_UNIT_X, PWR_U_Y)
         setColor(ui.pwrUnit, mix(C.dim, C.bg, 0.20))
-        drawStaleCanvas()
     end
 
     local function renderPower(booting)
@@ -1027,8 +863,193 @@ function M.new(opts)
         end
     end
 
+    -- 功率弧（原生 arc）与两端引导 LED：
+    --   驱动: 指示段 [a0→90°] 向 58° 收窄；回收: [90°→a1] 向 122° 展开
+    local function updatePowerArc(booting, bootK)
+        local driveP, regenP = 0, 0
+        if booting then
+            driveP, regenP = bootK, bootK
+        else
+            local w = math.floor(g.pw + 0.5)
+            if w > 5 then
+                driveP = clamp(w / PWR_D, 0, 1)
+            elseif w < -5 then
+                regenP = clamp(-w / PWR_R, 0, 1)
+            end
+        end
+
+        -- 驱动弧
+        local dActive = driveP > 0.01
+        if dActive then
+            local a0 = math.floor(PWR_MID - PWR_HALF * driveP + 0.5)
+            if a0 >= PWR_MID then
+                dActive = false
+            else
+                if rc.pwrD0 ~= a0 then
+                    lvgl.arc_set_angles(ui.pwrD, a0, PWR_MID)
+                    rc.pwrD0 = a0
+                end
+                setHidden(ui.pwrD, "pwrDHide", false)
+                local tx, ty = polar(R, a0)
+                local ix = math.floor(tx - PTIP_LED / 2 + 0.5)
+                local iy = math.floor(ty - PTIP_LED / 2 + 0.5)
+                if rc.pwrTipDX ~= ix or rc.pwrTipDY ~= iy then
+                    lvgl.obj_set_pos(ui.pwrTipD, ix, iy)
+                    rc.pwrTipDX, rc.pwrTipDY = ix, iy
+                end
+                setHidden(ui.pwrTipD, "pwrTipDHide", false)
+            end
+        end
+        if not dActive then
+            setHidden(ui.pwrD, "pwrDHide", true)
+            setHidden(ui.pwrTipD, "pwrTipDHide", true)
+        end
+
+        -- 回收弧
+        local rActive = regenP > 0.01
+        if rActive then
+            local a1 = math.floor(PWR_MID + PWR_HALF * regenP + 0.5)
+            if a1 <= PWR_MID then
+                rActive = false
+            else
+                if rc.pwrR1 ~= a1 then
+                    lvgl.arc_set_angles(ui.pwrR, PWR_MID, a1)
+                    rc.pwrR1 = a1
+                end
+                setHidden(ui.pwrR, "pwrRHide", false)
+                local tx, ty = polar(R, a1)
+                local ix = math.floor(tx - PTIP_LED / 2 + 0.5)
+                local iy = math.floor(ty - PTIP_LED / 2 + 0.5)
+                if rc.pwrTipRX ~= ix or rc.pwrTipRY ~= iy then
+                    lvgl.obj_set_pos(ui.pwrTipR, ix, iy)
+                    rc.pwrTipRX, rc.pwrTipRY = ix, iy
+                end
+                setHidden(ui.pwrTipR, "pwrTipRHide", false)
+            end
+        end
+        if not rActive then
+            setHidden(ui.pwrR, "pwrRHide", true)
+            setHidden(ui.pwrTipR, "pwrTipRHide", true)
+        end
+    end
+
     --------------------------------------------------------
-    -- 每帧：状态点呼吸 + 读数缓动 + 主弧/辉光 + 功率弧/粒子
+    -- 速度线粒子：10 个轻量小方块（只在显示期间移动）
+    --------------------------------------------------------
+    local function spawnParticle(mode, k)
+        local idx = nil
+        for i = 1, #parts do
+            if not parts[i].active then
+                idx = i
+                break
+            end
+        end
+        if idx == nil then
+            return
+        end
+        local p = parts[idx]
+        local side = (math.random() < 0.5) and -1 or 1
+        local y = CY - 48 + math.random() * 96
+        if mode == 2 then
+            local r = 64 + math.random() * 24
+            p.x = CX + side * r
+            p.y = y
+            p.vx = -side * (200 + 240 * math.random())
+            p.vy = (CY - y) * 0.6
+            p.life = 0.24 + 0.22 * math.random()
+        else
+            p.x = CX + side * (28 + math.random() * 28)
+            p.y = y
+            p.vx = side * (170 + 520 * k) * (0.75 + 0.50 * math.random())
+            p.vy = (math.random() - 0.5) * 70 * (0.3 + k)
+            p.life = 0.22 + 0.24 * math.random()
+        end
+        p.mode = mode
+        p.age = 0
+        p.active = true
+        p.px, p.py = nil, nil
+    end
+
+    local function stepParticles(dt, mode, k, booting)
+        if booting then
+            for i = 1, #parts do
+                if parts[i].active then
+                    hideParticles()
+                    break
+                end
+            end
+            return
+        end
+        if dt > 0 and (mode == 1 or mode == 2) then
+            local rate
+            if mode == 2 then
+                rate = 16 + 16 * math.min(math.abs(g.pwT), 5000) / 1000
+            else
+                rate = 12 + 14 * k
+            end
+            if rate > 28 then
+                rate = 28
+            end
+            g.pAcc = g.pAcc + rate * dt
+            while g.pAcc >= 1 do
+                g.pAcc = g.pAcc - 1
+                spawnParticle(mode, k)
+            end
+        end
+        for i = 1, #parts do
+            local p = parts[i]
+            if p.active then
+                p.age = p.age + dt
+                p.x = p.x + p.vx * dt
+                p.y = p.y + p.vy * dt
+                local killed = (p.age >= p.life)
+                if not killed then
+                    local dx, dy = p.x - CX, p.y - CY
+                    local d2 = dx * dx + dy * dy
+                    if p.mode == 2 then
+                        killed = d2 < 20 * 20
+                    else
+                        local v = 1 + 0.5 * dt
+                        p.vx, p.vy = p.vx * v, p.vy * v
+                        killed = d2 > 112 * 112
+                    end
+                end
+                if killed then
+                    p.active = false
+                    if not p.hidden then
+                        lvgl.obj_set_hidden(p.obj, true)
+                        p.hidden = true
+                    end
+                else
+                    local px = math.floor(p.x - p.w / 2 + 0.5)
+                    local py = math.floor(p.y - p.h / 2 + 0.5)
+                    if p.hidden then
+                        lvgl.obj_set_pos(p.obj, px, py)
+                        lvgl.obj_set_hidden(p.obj, false)
+                        p.hidden = false
+                    elseif px ~= p.px or py ~= p.py then
+                        lvgl.obj_set_pos(p.obj, px, py)
+                    end
+                    p.px, p.py = px, py
+                    local col
+                    if p.mode == 2 then
+                        col = C.green
+                    elseif g.boost then
+                        col = C.boost
+                    else
+                        col = C.spark
+                    end
+                    if p.col ~= col then
+                        setBgColor(p.obj, col)
+                        p.col = col
+                    end
+                end
+            end
+        end
+    end
+
+    --------------------------------------------------------
+    -- 每帧：状态点 + 读数缓动 + 弧/辉光 + LED + 粒子
     --------------------------------------------------------
     uiTick = function(dt)
         if ui.dash == nil or not g.on then
@@ -1059,9 +1080,6 @@ function M.new(opts)
                 g.bootMs = g.bootMs - dt * 1000
                 if g.bootMs < 0 then
                     g.bootMs = 0
-                end
-                if g.bootMs <= 0 then
-                    g.fxRedraw = true -- 扫表结束: 下一帧起按正常读数绘制
                 end
             end
             if g.bootMs > 0 then
@@ -1162,17 +1180,26 @@ function M.new(opts)
                 lvgl.color_hex(C.track))
             rc.trkCol = C.track
         end
-        if rc.rlHide ~= false then
-            lvgl.obj_set_hidden(ui.rl, false)
-            rc.rlHide = false
+        if rc.pwrTrkCol ~= C.track then
+            lvgl.obj_set_style_local_line_color(ui.pwrTrk, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT,
+                lvgl.color_hex(C.track))
+            rc.pwrTrkCol = C.track
         end
+        local zeroCol = mix(C.track, C.dim, 0.46)
+        if rc.zeroCol ~= zeroCol then
+            setBgColor(ui.pwrZero, zeroCol)
+            rc.zeroCol = zeroCol
+        end
+        setHidden(ui.rl, "rlHide", false)
 
         local arcHide = (pct <= 0)
-        if rc.arcHide ~= arcHide then
-            lvgl.obj_set_hidden(ui.arc, arcHide)
-            rc.arcHide = arcHide
-        end
-        if rc.arcVal ~= pct then
+        setHidden(ui.arc, "arcHide", arcHide)
+        if arcHide then
+            if rc.arcVal ~= 0 then
+                lvgl.arc_set_value(ui.arc, 0)
+                rc.arcVal = 0
+            end
+        elseif rc.arcVal ~= pct then
             lvgl.arc_set_value(ui.arc, pct)
             rc.arcVal = pct
         end
@@ -1183,15 +1210,14 @@ function M.new(opts)
             rc.arcCol = progCol
         end
 
-        -- 辉光：booting 冰青 / Boost 紫红 / 常规按速度分级
-        local pulse = 0.5 + 0.5 * math.sin(g.fxT * 13)
+        -- 辉光：booting 冰青 / Boost 紫红 / 常规按速度分级（分档透明度，避免逐帧改样式）
         local gCol, gStrength
         if booting then
             gCol = C.accent
-            gStrength = 0.55 + 0.22 * pulse
+            gStrength = 0.65
         elseif g.boost and g.spd > 0.8 then
             gCol = C.boost
-            gStrength = 0.30 + 0.50 * k + 0.30 + 0.38 * pulse
+            gStrength = 0.30 + 0.50 * k + 0.38
         else
             gCol = tier
             gStrength = 0.30 + 0.50 * k
@@ -1216,7 +1242,7 @@ function M.new(opts)
                         lvgl.color_hex(gCol))
                     rc[keyC] = gCol
                 end
-                local opa = math.floor(GLOWS[i].opa * gStrength + 0.5)
+                local opa = math.floor(GLOWS[i].opa * gStrength / 8 + 0.5) * 8
                 if opa > 255 then
                     opa = 255
                 elseif opa < 0 then
@@ -1224,7 +1250,7 @@ function M.new(opts)
                 end
                 local keyO = "glowO" .. i
                 if rc[keyO] ~= opa then
-                    lvgl.obj_set_style_local_opa_scale(a, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, opa)
+                    lvgl.obj_set_style_local_line_opa(a, lvgl.ARC_PART_INDIC, lvgl.STATE_DEFAULT, opa)
                     rc[keyO] = opa
                 end
             end
@@ -1236,9 +1262,58 @@ function M.new(opts)
         renderPower(booting)
 
         ----------------------------------------------------
-        -- ④ FX 画布：刻度点 / 功率弧 / 粒子 / 心跳
+        -- ④ 功率弧（原生 arc）+ 两端引导 LED
         ----------------------------------------------------
-        local kfx = clamp(g.spd / 70, 0, 1)
+        updatePowerArc(booting, bootK)
+
+        ----------------------------------------------------
+        -- ⑤ 周围刻度 LED + 速度引导珠 + 零速心跳 LED
+        ----------------------------------------------------
+        renderTickLeds(booting and (bootK * SPD_MAX) or g.spd, tier, g.boost, booting, false)
+
+        -- 速度引导珠（LED）
+        if pct > 0 then
+            local deg = booting and (A0 + SWEEP * bootK) or (A0 + SWEEP * clamp(g.spd / SPD_MAX, 0, 1))
+            local q = math.floor(deg + 0.5)
+            if rc.tipDeg ~= q then
+                local tx, ty = polar(R, q)
+                placeLed(ui.tip, tx, ty, TIP_LED)
+                rc.tipDeg = q
+            end
+            setHidden(ui.tip, "tipHide", false)
+            local tcol = (g.boost and not booting) and C.boost or progCol
+            tcol = mix(tcol, 0xffffff, 0.35)
+            if rc.tipCol ~= tcol then
+                setLedColor(ui.tip, tcol)
+                rc.tipCol = tcol
+            end
+        else
+            setHidden(ui.tip, "tipHide", true)
+            rc.tipDeg = nil
+        end
+
+        -- 零速心跳：起点 LED 呼吸（亮度分 12 档，仅变化时调用）
+        if not booting and g.spd <= 0.8 then
+            setHidden(ui.hb, "hbHide", false)
+            local pulse = 0.5 + 0.5 * math.sin(g.fxT * 3.4)
+            local dimK = g.locked and 0.72 or 1
+            local bright = math.floor(((80 + 175 * pulse) * dimK) / 16 + 0.5) * 16
+            if bright < 80 then
+                bright = 80
+            elseif bright > 255 then
+                bright = 255
+            end
+            if rc.hbB ~= bright then
+                lvgl.led_set_bright(ui.hb, bright)
+                rc.hbB = bright
+            end
+        else
+            setHidden(ui.hb, "hbHide", true)
+        end
+
+        ----------------------------------------------------
+        -- ⑥ 速度线粒子（10 个轻量方块）
+        ----------------------------------------------------
         local regen = (g.pw < -150) and (g.spd > 1.2)
         local mode = 0
         if not booting then
@@ -1248,44 +1323,7 @@ function M.new(opts)
                 mode = 1
             end
         end
-        if dt > 0 then
-            if booting then
-                parts = {}
-                g.fxAcc = 0
-            else
-                stepStreaks(dt, mode, kfx, g.pwT)
-            end
-        end
-
-        -- 零速心跳：约 0.11s 刷新一次画布，避免空转
-        local hb = false
-        if not booting and g.spd <= 0.8 then
-            g.hbAcc = g.hbAcc + dt
-            if g.hbAcc >= 0.11 then
-                g.hbAcc = 0
-                hb = true
-            end
-        else
-            g.hbAcc = 0
-        end
-
-        if g.fxOn then
-            local wq = math.floor(g.pw / 25 + 0.5)
-            local moving = (g.spd > 0.8) or (wq ~= g.lastCanvasWq)
-            local need = booting or g.fxRedraw or (#parts > 0) or (mode > 0) or hb or moving
-            if need then
-                g.lastCanvasWq = wq
-                g.fxRedraw = false
-                drawFx(tier, kfx, {
-                    booting = booting,
-                    bootK = bootK,
-                    litV = booting and (bootK * SPD_MAX) or g.spd,
-                    boost = g.boost,
-                    locked = g.locked,
-                    hb = hb,
-                })
-            end
-        end
+        stepParticles(dt, mode, clamp(g.spd / 70, 0, 1), booting)
     end
 
     --------------------------------------------------------
@@ -1304,7 +1342,6 @@ function M.new(opts)
                 g.cfgOn = false
             end
             if not was then
-                g.fxRedraw = true
                 resetRC()
             end
             uiTick(0)
@@ -1320,9 +1357,7 @@ function M.new(opts)
         if wasStale then
             resetRC()
             g.staleDirty = false
-            parts = {}
-            g.fxAcc = 0
-            g.fxRedraw = true
+            hideParticles()
         end
         -- 进入在线数据：若顶部状态仍是非在线（如离线/连接中），恢复为在线
         if g.staKind ~= "on" and (wasStale or not g.haveData) then
@@ -1341,20 +1376,16 @@ function M.new(opts)
             -- 首次数据若已是解锁态：播一次点火扫表（预览首帧为锁车，不会触发）
             if not locked and not previewMode then
                 g.bootMs = BOOT_MS
-                parts = {}
-                g.fxAcc = 0
+                hideParticles()
             end
         elseif locked ~= g.locked then
             g.locked = locked
             if not locked and g.bootMs <= 0 then
                 -- 解锁 → 点火扫表自检（0.68s：弧 0→满→0 / 88 / 自检）
                 g.bootMs = BOOT_MS
-                parts = {}
-                g.fxAcc = 0
-                g.hbAcc = 0
+                hideParticles()
             end
         end
-        g.fxRedraw = true
     end
 
     local function dashClear(msg, color)
@@ -1369,10 +1400,8 @@ function M.new(opts)
         g.locked = false
         g.lockKnown = true -- 掉线重连后首帧不触发“解锁”扫表
         g.blinkT, g.bootMs = 0, 0
-        parts = {}
-        g.fxAcc = 0
+        hideParticles()
         resetRC()
-        g.fxRedraw = true
 
         if color ~= nil then
             g.staTxt, g.staKind, g.staCol = "连接异常", "err", color
@@ -1428,12 +1457,6 @@ function M.new(opts)
             end
             alive = false
             inst.alive = false
-            -- 关键: LuatOS 的 canvas_set_buffer 会给 canvas 装上 _canvas_gc,
-            -- 删除对象时释放的正是 zbuff 自己的缓冲, 之后 Lua GC 回收 zbuff 会再 free 一次。
-            -- 删除前把 canvas 信号回调换成空函数, 让缓冲只由 zbuff 的 GC 释放。
-            if ui.cv and lvgl and lvgl.obj_set_signal_cb then
-                pcall(lvgl.obj_set_signal_cb, ui.cv, noop)
-            end
             if lvgl and lvgl.obj_del then
                 pcall(lvgl.obj_del, root)
             end

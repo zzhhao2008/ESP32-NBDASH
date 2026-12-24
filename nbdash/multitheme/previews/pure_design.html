@@ -188,14 +188,15 @@
     <h1>PURE <span>纯净仪表</span></h1>
     <p class="lead">
       只保留三件事：<b>车速</b>、<b>功率</b>、<b>连接状态</b>。一条 280° 主弧 + 底部双向功率弧承载读数，
-      把 APEX 竞速舱的粒子、辉光与点火扫表浓缩成更克制的光。没有档位、电量、续航、车模——留白就是仪表的一部分。
+      把 APEX 竞速舱的粒子、辉光与点火扫表浓缩成更克制的光。全部使用原生 arc / LED / 小方块实现，不再整屏重绘画布。没有档位、电量、续航、车模——留白就是仪表的一部分。
     </p>
     <div class="badges">
       <span>320 × 240 QLCD</span>
       <span>LVGL 7.4</span>
       <span>theme id: pure</span>
       <span>JBM96 车速数字</span>
-      <span class="hot">固定配方 · 不支持配色/图片自定义</span>
+      <span class="hot">原生 arc + LED · 无 canvas</span>
+      <span>固定配方 · 不支持配色/图片自定义</span>
     </div>
   </header>
 
@@ -223,13 +224,13 @@
 
         <h3>版式与尺寸（320×240）</h3>
         <ul class="kv">
-          <li><span class="k">主弧圆心</span><span class="v"><code>(160, 122)</code> · 半径 <code>R=84</code> · 线宽 <code>6</code> · <code>280°</code>（130°→50°，开口朝下）</span></li>
-          <li><span class="k">刻度点</span><span class="v">外圈 <code>r=96.5</code> 共 9 颗，每 10 km/h 一颗；≥62 km/h 为红线区</span></li>
-          <li><span class="k">车速数字</span><span class="v">JBM96 固定 2 位（十位前导零作幽灵位），字形中心 <code>y≈103</code>；下方 <code>km/h</code> <code>y≈147</code></span></li>
-          <li><span class="k">功率弧</span><span class="v">与主弧同心同半径，底部 <code>58°→122°</code>（64°），<code>90°</code> 为零点，右驱左回收；<b>表底：驱动 3.0 kW / 回收 1.0 kW</b>（数字仍显示实际值，弧满量程饱和）</span></li>
-          <li><span class="k">功率读数</span><span class="v"><code>y≈177</code> 基线：数值 22px + 小号单位 <code>kW</code>，回收时前缀小字「回收」</span></li>
-          <li><span class="k">状态行</span><span class="v">顶部居中 <code>y≈11.5</code>：2.3px 呼吸点 + 12px 短文案，只表达连接状态</span></li>
-          <li><span class="k">动效画布</span><span class="v">中心圆 <code>224×224</code>（r≤112）：粒子、刻度点、功率弧填充、心跳/引导珠；弧后辉光用 3 层 LVGL arc 对象（22/14/8px）实现</span></li>
+          <li><span class="k">主弧圆心</span><span class="v"><code>(160, 128)</code> · 半径 <code>R=94</code>（旧 84）· 线宽 <code>8</code> · <code>280°</code>（130°→50°，开口朝下）</span></li>
+          <li><span class="k">刻度 LED</span><span class="v">外圈 <code>r=103</code> 共 9 颗（8px LED，每 10 km/h 一颗）；≥62 km/h 为红线区</span></li>
+          <li><span class="k">车速数字</span><span class="v">JBM96 固定 2 位（十位前导零作幽灵位），字形中心 <code>y≈106</code>；下方 <code>km/h</code> <code>y≈150</code></span></li>
+          <li><span class="k">功率弧</span><span class="v">与主弧同心，底部 <code>58°→122°</code>（64°），<code>90°</code> 为零点，右驱左回收；<b>原生 arc ×3，表底：驱动 3.0 kW / 回收 1.0 kW</b>（数字仍显示实际值，弧满量程饱和）</span></li>
+          <li><span class="k">功率读数</span><span class="v"><code>y≈181</code> 基线：数值 22px + 小号单位 <code>kW</code>，回收时前缀小字「回收」</span></li>
+          <li><span class="k">状态行</span><span class="v">顶部居中 <code>y≈10.5</code>：2.3px 呼吸点 + 12px 短文案，只表达连接状态</span></li>
+          <li><span class="k">原生控件</span><span class="v">无 canvas：弧 <code>arc×8</code>（主弧 3 + 辉光 2 + 功率 3）、<code>led×13</code>（刻度 9 + 心跳 1 + 引导珠 3）、速度线 <code>obj×10</code></span></li>
         </ul>
 
         <h3>配色（固定）</h3>
@@ -246,6 +247,10 @@
         </div>
 
         <div class="note">
+          <b>性能：</b>去掉 224×224 canvas 的整屏清屏与折线重绘（实测卡顿主因）；刻度与引导珠改用 LED，功率弧改用原生 arc，
+          辉光透明度按 8 档量化、LED 颜色与弧角度全部缓存，只在变化时调用 LVGL。
+        </div>
+        <div class="note">
           <b>边界：</b>不显示档位 / 电量 / 电压 / 电流 / 续航 / 里程 / 车模 / 锁车图标；
           锁车与怠速统一为「零速心跳」画面，解锁瞬间用点火扫表提示进入仪表，不单独建锁车场景。
         </div>
@@ -261,13 +266,13 @@
       <div class="card detail">
         <h2>动效清单 <small>FX · 参考 APEX 座舱并增强</small></h2>
         <ul class="fx-list">
-          <li><span class="n">01</span><b>点火扫表自检</b>（0.68s）：解锁/进入仪表时，主弧 0→满→0 往返扫过，外圈刻度逐颗点亮；车速数字显示 <b>88</b>、功率显示「自检」，功率弧从零点向两侧展开又收回。</li>
-          <li class="boost"><span class="n">02</span><b>弧后辉光</b>：主弧背后叠 3 层宽弧（26/18/10px）做柔光；随速度增亮，Boost 时转为<b>紫红</b>并以 13 rad/s 节奏呼吸。</li>
-          <li class="boost"><span class="n">03</span><b>粒子速度线</b>：加速/行驶时自圆心两侧向外掠出，速度越高越密越快；功率 ≥ 2 kW 或加速度 &gt; 2.5 km/h/s 时粒子转为<b>紫红</b>。<em>回收时</em>换成绿色能量线向心收束。</li>
-          <li><span class="n">04</span><b>刻度逐颗点亮</b>：9 颗刻度点随车速依次点亮并带小光晕；≥62 km/h 进入红线区，弧、刻度与车速数字同步 3.5Hz 红/白闪烁。</li>
-          <li><span class="n">05</span><b>零速心跳</b>：车速低于 1 km/h 时，主弧起点（130°）一颗冰青光点缓慢呼吸（约 0.54Hz 正弦），锁车时亮度略降。</li>
-          <li class="warn"><span class="n">06</span><b>离线降级</b>：断链后读数退为 <code>--</code>，粒子与心跳停止，轨道压暗；顶部状态点改为琥珀色 2Hz 闪烁并显示「离线 · 重连中」。</li>
-          <li><span class="n">07</span><b>功率弧与读数</b>：驱动时右侧橙弧自零点外扩（表底 <b>3.0 kW</b>）、读数橙色；回收时左侧绿弧外扩（表底 <b>1.0 kW</b>）、读数绿色并带「回收」前缀；弧端有发光引导珠（达表底后饱和，数字仍按实际功率显示）。</li>
+          <li><span class="n">01</span><b>点火扫表自检</b>（0.68s）：解锁/进入仪表时，主弧 0→满→0 往返扫过，9 颗 LED 刻度逐颗点亮；车速数字显示 <b>88</b>、功率显示「自检」，功率弧（原生 arc）从零点向两侧展开又收回。</li>
+          <li class="boost"><span class="n">02</span><b>弧后辉光</b>：主弧背后叠 2 层宽弧（24/12px，原生 arc）做柔光；透明度按速度 8 档量化，Boost 时转为<b>紫红</b>并加亮，避免逐帧改样式。</li>
+          <li class="boost"><span class="n">03</span><b>速度线粒子</b>：10 个轻量圆角小方块自圆心两侧向外掠出，速度越高越快；功率 ≥ 2 kW 或加速度 &gt; 2.5 km/h/s 时转为<b>紫红</b>。<em>回收时</em>换成绿色能量线向心收束。</li>
+          <li><span class="n">04</span><b>LED 刻度逐颗点亮</b>：9 颗 LED 随车速依次点亮并带同色辉光；≥62 km/h 进入红线区，弧、刻度与车速数字同步 3.5Hz 红/白闪烁；Boost 时非红线刻度转紫红。</li>
+          <li><span class="n">05</span><b>零速心跳</b>：车速低于 1 km/h 时，主弧起点（130°）LED 亮度在 80→255 间缓慢呼吸（约 0.54Hz），锁车时略降。</li>
+          <li class="warn"><span class="n">06</span><b>离线降级</b>：断链后读数退为 <code>--</code>，粒子与心跳隐藏，轨道与 LED 压暗；顶部状态点改为琥珀色 2Hz 闪烁并显示「离线 · 重连中」。</li>
+          <li><span class="n">07</span><b>功率弧与读数</b>：原生 arc 双向填充（驱动弧向 58° 展开、回收弧向 122° 展开），弧端用 LED 做发光引导珠；驱动表底 <b>3.0 kW</b> 橙色、回收表底 <b>1.0 kW</b> 绿色并带「回收」前缀（达表底饱和，数字仍按实际功率显示）。</li>
         </ul>
       </div>
 
@@ -276,13 +281,14 @@
         <table class="map-table">
           <thead><tr><th>控件 / 资源</th><th>用途</th></tr></thead>
           <tbody>
-            <tr><td>arc × 3~4</td><td>主弧轨道、功率弧轨道、主弧进度；辉光用宽线宽低透明度 arc 对象（或画布）垫底</td></tr>
-            <tr><td>canvas 224×224</td><td>zbuff <code>224×224×16</code>：刻度点、粒子速度线、弧后辉光、功率弧双向填充、心跳/引导珠</td></tr>
-            <tr><td>label × 4</td><td>车速两位（JBM96 分位布局或固定宽度 label）、<code>km/h</code>（z12）、功率读数（z22 + z12）、状态（z12）</td></tr>
+            <tr><td>arc × 8</td><td>2 层辉光 + 主弧轨道 / 红线 / 进度 + 功率底弧 / 驱动弧 / 回收弧；功率弧用 <code>arc_set_angles</code> 直接设角度，辉光用 <code>line_opa</code> 调透明度</td></tr>
+            <tr><td>led × 13</td><td>外圈刻度 9 颗（8px）+ 零速心跳 1（10px）+ 车速引导珠 1（9px）+ 功率引导珠 2（7px）；<code>led_set_bright</code> 控亮度，颜色走 bg / shadow color</td></tr>
+            <tr><td>obj × 10</td><td>速度线粒子（圆角小方块，仅行驶 / 回收时移动），替代 canvas 整屏重绘</td></tr>
+            <tr><td>label × 8</td><td>车速两位（JBM96 固定字格）、<code>km/h</code>（z12）、功率读数（z22 + z12×2）、状态（z12）</td></tr>
             <tr><td>opposans_m_12/16/22</td><td>单位、状态、功率读数；JBM96 继续复用 <code>/luadb/JBM96.bin</code></td></tr>
             <tr><td>caps</td><td><code>colors=false, images=false</code>：固定配色与版式，配置页自动隐藏个性化卡片</td></tr>
             <tr><td>接口</td><td><code>id="pure"</code> / <code>name="纯净"</code> / <code>thm_pure.lua</code>；仅用 <code>updateDash</code> 的 speed / power，<code>dashClear</code> / <code>setSta</code> 驱动离线与状态；无锁车场景，<code>carFx</code> 可省略</td></tr>
-            <tr><td>性能约束</td><td>粒子上限 38、速率上限 70/s；静态无变化帧不重绘画布；仅 0 速心跳按 ~9Hz 刷新；销毁时 canvas 信号回调换空函数 + <code>obj_del(root)</code></td></tr>
+            <tr><td>性能约束</td><td>无 canvas 清屏 / 重绘；刻度 LED 颜色缓存、功率弧角度缓存；辉光透明度 8 档量化且不逐帧改样式；粒子上限 10、速率 ≤28/s；销毁直接 <code>obj_del(root)</code>（不再需要 canvas 信号回调）</td></tr>
             <tr><td>register</td><td><code>ui.lua</code>：<code>THEME_ORDER</code> 加 <code>"pure"</code>、<code>THEME_META</code> 加条目、<code>requireTheme</code> 加写死 <code>require "thm_pure"</code> 分支</td></tr>
           </tbody>
         </table>
@@ -304,13 +310,13 @@
    * 常量 · 与拟实现的 thm_pure.lua 保持一致
    * ============================================================ */
   var W = 320, H = 240;
-  var CX = 160, CY = 122;
-  var R = 84, RING_W = 6;
+  var CX = 160, CY = 128;
+  var R = 94, RING_W = 8;
   var A0 = 130, SWEEP = 280;          // 主弧: 130° → 410°(=50°) 顺时针
   var SPD_MAX = 80, REDLINE = 62;
   var PWR_D = 3000, PWR_R = 1000;     // 驱动 / 回收 表底 W
   var PWR_A0 = 58, PWR_A1 = 122, PWR_MID = 90;
-  var TICK_R = 96.5;
+  var TICK_R = 103;
   var BOOT_MS = 680, CYCLE = 34;
   var D2R = Math.PI / 180, TAU = Math.PI * 2;
 
@@ -436,12 +442,12 @@
   function stepParticles(S, dt, mode, k, pw) {
     var acc = S.fxAcc;
     if (mode === 1 || mode === 2) {
-      var rate = mode === 2 ? 24 + 28 * Math.min(Math.abs(pw), 5000) / 1000 : 10 + 78 * k;
-      if (rate > 86) rate = 86;
+      var rate = mode === 2 ? 16 + 16 * Math.min(Math.abs(pw), 5000) / 1000 : 12 + 14 * k;
+      if (rate > 28) rate = 28;
       acc += rate * dt;
       while (acc >= 1) {
         acc -= 1;
-        if (S.parts.length < 46) spawnPart(S, mode, k);
+        if (S.parts.length < 10) spawnPart(S, mode, k);
       }
     }
     var ps = S.parts;
@@ -572,7 +578,7 @@
     if (a1 <= a0 + 0.3) return;
     c.save();
     c.globalCompositeOperation = 'lighter';
-    var passes = [[22, 0.06], [14, 0.11], [8, 0.20]];
+    var passes = [[24, 0.055], [12, 0.16]];
     for (var i = 0; i < passes.length; i++) {
       strokeArc(c, R, a0, a1, passes[i][0], color, clamp(passes[i][1] * strength, 0, 1));
     }
@@ -671,13 +677,12 @@
       if (opts.stale) {
         col = mixHex(PAL.track, PAL.dim, 0.24); alpha = 0.8; rad = 1.45;
       } else if (lit) {
-        col = isRed ? PAL.red : tier;
+        col = isRed ? PAL.red : ((boost && !opts.booting) ? PAL.boost : tier);
         alpha = 1; rad = 1.75;
-        var glowCol = (boost && !opts.booting && !isRed) ? PAL.boost : col;
-        var gr = (boost && !opts.booting) ? 4.8 : (isRed ? 4.4 : 3.9);
+        var gr = (boost && !opts.booting) ? 4.6 : (isRed ? 4.3 : 3.9);
         c.save();
         c.globalCompositeOperation = 'lighter';
-        c.fillStyle = rgba(glowCol, boost && !opts.booting ? 0.26 : 0.15);
+        c.fillStyle = rgba(col, boost && !opts.booting ? 0.26 : 0.16);
         c.beginPath(); c.arc(x, y, gr, 0, TAU); c.fill();
         c.restore();
       } else {
@@ -741,7 +746,7 @@
     c.font = SPD_FONT;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    var y = 103;
+    var y = 106;
     var xL = CX - 29, xR = CX + 29;
 
     if (S.stale) {
@@ -779,7 +784,7 @@
   }
 
   function drawPowerText(c, S, booting) {
-    var yBase = 177;
+    var yBase = 181;
     var parts = [];
     if (S.stale) {
       parts = [
@@ -832,7 +837,7 @@
     var text = stale ? '离线 · 重连中' : '在线';
     var col = stale ? PAL.amber : PAL.green;
     var txtCol = stale ? mixHex(PAL.amber, PAL.text, 0.12) : 0xa9bcc9;
-    var font = '600 12px ' + SANS, spacing = 1.2, y = 11.5;
+    var font = '600 12px ' + SANS, spacing = 1.2, y = 10.5;
     var tw = spacedWidth(c, text, font, spacing);
     var tx = CX - tw / 2 + 4;
     var dx = tx - 10.5;
@@ -932,7 +937,7 @@
     drawSpeedDigits(c, S, booting);
     var unitCol = stale ? mixHex(PAL.dim, PAL.bg, 0.3)
       : ((S.spd > 1 || booting) ? mixHex(PAL.dim, PAL.accent, 0.34) : PAL.dim);
-    textSpaced(c, 'km/h', CX, 147, '600 12px ' + SANS, unitCol, 1.1, 'center');
+    textSpaced(c, 'km/h', CX, 150, '600 12px ' + SANS, unitCol, 1.1, 'center');
 
     // 8) 功率读数
     drawPowerText(c, S, booting);
@@ -967,10 +972,9 @@
     c.beginPath(); c.arc(CX, CY, R, 0, TAU); c.stroke();
     c.strokeStyle = 'rgba(120,220,230,.22)';
     c.beginPath(); c.arc(CX, CY, TICK_R, 0, TAU); c.stroke();
-    c.beginPath(); c.arc(CX, CY, 112, 0, TAU); c.stroke();
     // 水平基准线
     c.strokeStyle = 'rgba(255,255,255,.16)';
-    [11.5, 103, 147, 177, 206].forEach(function (yy) {
+    [10.5, 106, 150, 181, 222].forEach(function (yy) {
       c.beginPath(); c.moveTo(0, yy); c.lineTo(W, yy); c.stroke();
     });
     // 圆心十字
@@ -980,13 +984,13 @@
     c.beginPath(); c.moveTo(CX, CY - 6); c.lineTo(CX, CY + 6); c.stroke();
     c.restore();
 
-    tag(c, '状态行 y=11.5', 5, 5);
-    tag(c, 'JBM96 两位 · 中心 y=103 · 字格 58', 5, 95);
-    tag(c, 'km/h y=147', 5, 147);
-    tag(c, '功率 22px · 基线 y=177', 5, 170);
-    tag(c, '主弧 R=84 · 280° (130°→50°)', 5, 229);
-    tag(c, '功率弧 R=84 · 58°→122° · 表底 3.0/1.0kW', 315, 229, 'right');
-    tag(c, 'r=96.5 刻度 ×9', 315, 34, 'right');
+    tag(c, '状态行 y=10.5', 5, 5);
+    tag(c, 'JBM96 两位 · 中心 y=106 · 字格 58', 5, 98);
+    tag(c, 'km/h y=150', 5, 150);
+    tag(c, '功率 22px · 基线 y=181', 5, 174);
+    tag(c, '主弧 R=94 · 280° (130°→50°)', 5, 233);
+    tag(c, '功率弧 R=94 · 58°→122° · 表底 3.0/1.0kW', 315, 233, 'right');
+    tag(c, 'r=103 刻度 LED ×9', 315, 38, 'right');
   }
 
   /* ============================================================

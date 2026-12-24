@@ -8,7 +8,7 @@
 --   注: 无按键、无扫描列表 UI; 扫描/日志/清除配置都在网页上
 ------------------------------------------------------------
 PROJECT = "NBDASH_MULTITHEME"
-VERSION = "1.3.0"
+VERSION = "1.3.2"
 -- sys库是标配
 _G.sys = require("sys")
 _G.sysplus = require("sysplus")
