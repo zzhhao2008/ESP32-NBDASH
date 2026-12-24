@@ -735,7 +735,7 @@ local function countLive(kind)
 end
 assert(countLive("led") == 13, "pure 应使用 13 颗 LED(9 刻度 + 心跳 + 3 引导), got " .. countLive("led"))
 assert(countLive("canvas") == 0, "pure 不应再创建 canvas, got " .. countLive("canvas"))
-assert(countLive("arc") == 8, "pure 应使用 8 个原生 arc(2 辉光+3 主弧+3 功率), got " .. countLive("arc"))
+assert(countLive("arc") == 3, "pure 应只使用 3 个原生 arc(主弧+辉光+功率), got " .. countLive("arc"))
 configShow(false)
 dashShow(true)
 setSta("在线")
