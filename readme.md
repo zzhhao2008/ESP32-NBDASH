@@ -7,20 +7,40 @@
 > 核心底层实现已经集成在 [LUATOS_NG](https://github.com/zzhhao2008/LUATOS_NG) 中。提供ESP32-S3的soc包。
 > [可用固件 v14](./luatos)（另保留 v12 / v13 历史包；v14 同时包含 `nbdash` 与 `bydble` 库）
 
-## 仪表盘 UI 与示例工程
+## 工程结构
 
-`nbdash/` 下为基于 LuatOS + LVGL（320×240 QLCD）的车机仪表盘示例，均支持手机 AP 配置页（热点 `DASH_<MAC后4位>`、`http://192.168.4.1/`）进行蓝牙扫描/绑定、OTA 升级与日志查看。完整说明见 [`nbdash/readme.md`](./nbdash/readme.md)。
+```text
+ESP32-NBDASH/
+├── nbdash/                 九号车机仪表盘示例（LuatOS + LVGL）
+│   ├── singletheme/        单主题工程
+│   │   ├── minitemplate/   最简 UI 模板，二次开发推荐起点
+│   │   ├── ntm/            NTM「熔岩 C1」主题
+│   │   ├── speedui/        APEX 竞速舱完整版 UI
+│   │   └── uidesign/       旧版大环仪表 UI
+│   ├── multitheme/         多主题工程：NTM / APEX / 默认主题热切换与一键预览
+│   ├── drv/                公共板卡驱动（smc / smct）
+│   └── readme.md           九号示例总说明
+├── bydble/uidesign/        比亚迪二轮车电池信息读取 UI 示例
+├── luatos/                 ESP32-S3 LuatOS SoC 固件包（v12 / v13 / v14）
+└── docs/                   早期 ESP-IDF C 版本历史文档
+```
 
-| 目录 | 说明 |
+## 九号仪表盘示例
+
+`nbdash/` 下的工程均面向 320×240 QLCD，支持手机 AP 配置页（热点 `DASH_<MAC后4位>`、`http://192.168.4.1/`）进行蓝牙扫描/绑定、OTA 升级与日志查看。
+
+| 入口 | 用途 |
 |---|---|
-| [`minitemplate/`](./nbdash/minitemplate) | 最简 UI 模板，推荐二次开发起点 |
-| [`multitheme/`](./nbdash/multitheme/readme.md) | **多主题工程**：NTM / APEX / 默认三套主题，手机配置页可热切换与一键预览（[详细文档](./nbdash/multitheme/readme.md)） |
-| [`ntm/`](./nbdash/ntm/README.md) | NTM「熔岩 C1」主题，含浏览器预览与干跑测试（[详细文档](./nbdash/ntm/README.md)） |
-| [`speedui/`](./nbdash/speedui) | APEX 竞速舱完整版 UI：自定义配色/图片、粒子动效、点火扫表 |
-| [`uidesign/`](./nbdash/uidesign) | 旧版大环仪表 UI |
-| [`drv/`](./nbdash/drv) | 公共板卡驱动：`smc/drv.lua`（SPI2 + GPIO13 背光）、`smct/drv.lua`（不同 LCD 脚位 + GPIO40 LDO 上电 + HOME 键） |
+| [`nbdash/readme.md`](./nbdash/readme.md) | 目录导航、快速上手、UI 接口与二次开发说明 |
+| [`singletheme/minitemplate/`](./nbdash/singletheme/minitemplate) | 最简模板：保留完整配网 / BLE / OTA / 日志业务，UI 最精简 |
+| [`singletheme/ntm/`](./nbdash/singletheme/ntm/README.md) | NTM「熔岩 C1」主题：JBM96 大字号车速、Boost 能量带与辉光、档位准星 |
+| [`singletheme/speedui/`](./nbdash/singletheme/speedui) | APEX 竞速舱：自定义配色 / 图片、canvas 粒子、锁车车模与动画 |
+| [`singletheme/uidesign/`](./nbdash/singletheme/uidesign) | 旧版大环仪表 UI |
+| [`multitheme/`](./nbdash/multitheme/readme.md) | 三主题集成工程，手机配置页可热切换并一键预览 |
+| [`drv/smc/drv.lua`](./nbdash/drv/smc/drv.lua) | SMC 板驱动：SPI2，背光 GPIO13 |
+| [`drv/smct/drv.lua`](./nbdash/drv/smct/drv.lua) | SMCT 板驱动：不同 LCD 脚位，含 GPIO40 LDO 上电与 HOME 键 |
 
-打包时按板卡把 `drv/smc/drv.lua` 或 `drv/smct/drv.lua` 复制为 `drv.lua`，与所选示例的 `main.lua`、`ui.lua`、`wlanfuc.lua`、`index.html` 及所需字体/图片一起放入 `/luadb`；固件需含 `nbdash`、`qlcd`、`lvgl`、`httpsrv`、`fskv` 等库。
+多主题工程已处理热切换 / 预览时的 `zbuff` + canvas 双重释放崩溃，预览模式不再依赖异步入场动画，预览结束会恢复当前主题的最新页面与遥测；手机网页的 `/info` 轮询在已连接时 1 秒一次、未连接时 10 秒一次，`/themes` 不做秒级轮询。详见 [`multitheme/readme.md`](./nbdash/multitheme/readme.md)。
 
 # ESP32-BYDBLE
 
