@@ -20,7 +20,7 @@
 | `thm_ntm.lua` | NTM 主题模块（`new()` 工厂创建独立实例 + `destroy()` 整体销毁） |
 | `thm_apex.lua` | APEX 主题模块（同上） |
 | `thm_def.lua` | 默认主题模块（uidesign，同上） |
-| `thm_pure.lua` | **纯净仪表**主题模块：只显示车速 / 功率 / 连接状态；280° 速度弧（R=94，线宽 8）+ JBM96 两位数字、底部双向功率弧（原生 arc，驱动表底 3.0 kW / 回收表底 1.0 kW）+ 数字读数；周围 9 颗刻度 LED、2 层辉光 arc、10 个轻量粒子方块、心跳/引导 LED、点火扫表自检；**不使用 canvas**；固定配色 |
+| `thm_pure.lua` | **纯净仪表**主题模块：只显示车速 / 功率 / 连接状态；280° 速度弧（R=94，线宽 8，单个 arc：BG=轨道/INDIC=进度）+ JBM96 两位数字、底部双向功率弧（单个原生 arc，驱动表底 3.0 kW / 回收表底 1.0 kW）+ 数字读数；周围 9 颗刻度 LED、1 层固定透明度辉光 arc、10 个轻量粒子方块、心跳/引导 LED、点火扫表自检；**不使用 canvas，仅 3 个 arc**；固定配色 |
 | `thm_demo.lua` | 共享虚拟遥测时间轴（34s 一轮），在线「一键预览」与离线 `previews/main.lua` 共用 |
 | `wlanfuc.lua` | AP + HTTP 配置服务：在原有接口上新增 `/themes`、`/setTheme`、`/previewTheme`，`/info` 附带当前主题与预览状态 |
 | `index.html` | 手机配置页：新增「主题」页签（主题卡片、应用主题、一键预览/停止；不秒级轮询预览状态；NTM 下自动隐藏配色/图片设置） |
@@ -340,7 +340,7 @@ python previews/_dryrun.py          # 需要 python3 + pip install lupa
 | 图片 | 无 | `car.png` / `lock.png` + 自定义上传 | 同 APEX | 无 |
 | 配色 | 固定 | `/ui_theme.json` 持久化 | `/ui_theme.json` 持久化 | 固定（冰青/琥珀/赤红分级 + 橙驱动/绿回收 + 紫红 Boost） |
 | 锁车/解锁 | 仅状态显示（无车模动画） | 车模滑入/锁车环淡入 | 小锁+车模场景 | 无锁车场景：零速心跳；解锁播 0.68s 点火扫表自检 |
-| 粒子/画布 | 无（仅基础块） | 有（canvas 速度线） | 有（canvas 粒子） | 无 canvas：原生 arc ×8 + LED ×13（9 刻度/心跳/3 引导珠）+ 10 个小方块速度线 |
+| 粒子/画布 | 无（仅基础块） | 有（canvas 速度线） | 有（canvas 粒子） | 无 canvas：原生 arc ×3（主弧/辉光/功率单弧）+ LED ×13（9 刻度/心跳/3 引导珠）+ 10 个小方块速度线 |
 
 - 四套主题均只做显示：不访问 `nbdash` / `fskv` / `wlan`；配置页/仪表盘互斥由主题内部实现，整体页面状态由 `ui.lua` 缓存并在热切换时重放。
 - 运行期只读车辆状态（底层 `nbdash` 只发 `0x01` 读寄存器），本工程不写任何控车指令。
@@ -349,7 +349,7 @@ python previews/_dryrun.py          # 需要 python3 + pip install lupa
 
 - 尚未在真实 320×240 QLCD / 实车完成上板目视验证；`previews/_dryrun.py` 用 lupa + LVGL 桩验证 Lua 逻辑、参数与路由，不能替代真机验证。
 - `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua` 由原 `ui.lua` 机械改造为实例工厂，内部渲染逻辑与原工程一致；如原主题有问题需回到对应目录同步修复。`thm_pure.lua` 是 multitheme 独有的新主题，没有 `singletheme/` 单主题副本。
-- `thm_pure.lua` 已移除 224×224 canvas（整屏清屏/重绘是此前卡顿主因），全部改用原生组件：8 个 arc（2 层宽线辉光 + 主弧轨道/红线/进度 + 功率底弧/驱动弧/回收弧，功率弧用 `arc_set_angles` 设角度、辉光用 `line_opa` 调透明度）、13 颗 LED（9 刻度 + 零速心跳 + 车速/驱动/回收引导珠，亮度缓存、颜色走 bg/shadow color）、10 个轻量圆角方块做速度线粒子；表底固定为驱动 3.0 kW / 回收 1.0 kW，数字按实际功率显示；`caps.colors=false, images=false`，不实现配色/图片/carFx 接口。
+- `thm_pure.lua` 已移除 canvas 并压缩为 **3 个原生 arc**：主弧用单个 arc 的 BG 部分画 280° 轨道、INDIC 部分画进度；辉光用单层 22px arc（固定 `line_opa`，不逐帧改样式）；底部功率弧合并为单个 arc（BG 画轨道，INDIC 由 `arc_set_angles` 按驱动/回收/自检动态设角度，颜色只在方向切换时改）。刻度/心跳/引导珠为 13 颗 LED，速度线为 10 个轻量圆角方块。之前版本 8 个 arc（含多层宽线辉光和轨道/红线/双向三弧）会在每帧让大弧反复整块重绘，是预览卡住的主因。表底固定为驱动 3.0 kW / 回收 1.0 kW，数字按实际功率显示；`caps.colors=false, images=false`，不实现配色/图片/carFx 接口。
 - 多次「一键预览」会反复 `new()/destroy()` 主题实例，产生少量 Lua GC 垃圾（`zbuff`/闭包），由 LuatOS GC 回收；`destroy()` 会先按对象 `lvgl.anim_del(var)` 停掉运行中的动画副本、再 `obj_del(root)`、最后 `anim_free` 模板，任务/回调/补间入口均有 `alive` 守卫。若长期频繁预览担心内存碎片，建议在预览次数较多后重启或按需 `collectgarbage()`。
 - 预览/切换时的主题异常已用 `pcall` 隔离：预览初始化失败会立即销毁临时根容器并返回错误；`uiTick` 内预览或当前主题抛错只记日志/结束预览，不会让 `main.lua` 刷新循环退出（避免整屏停帧）。`setSta/setCfgSta/refreshCfg/configShow/dashShow/updateDash/dashClear` 转发也全部 `pcall` 保护，避免主题异常杀掉 `main.lua` 刷新任务。
 - 预览层出现后，`ui.lua` 的全局转发改为只缓存状态（页面/状态行/遥测），不再往被遮住的当前主题实例写入/重绘；预览结束时 `restoreState(当前实例)` 把缓存的最新状态补回，避免预览停在旧帧或底层恢复后不更新。

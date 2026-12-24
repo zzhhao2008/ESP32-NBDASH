@@ -227,10 +227,10 @@
           <li><span class="k">主弧圆心</span><span class="v"><code>(160, 128)</code> · 半径 <code>R=94</code>（旧 84）· 线宽 <code>8</code> · <code>280°</code>（130°→50°，开口朝下）</span></li>
           <li><span class="k">刻度 LED</span><span class="v">外圈 <code>r=103</code> 共 9 颗（8px LED，每 10 km/h 一颗）；≥62 km/h 为红线区</span></li>
           <li><span class="k">车速数字</span><span class="v">JBM96 固定 2 位（十位前导零作幽灵位），字形中心 <code>y≈106</code>；下方 <code>km/h</code> <code>y≈150</code></span></li>
-          <li><span class="k">功率弧</span><span class="v">与主弧同心，底部 <code>58°→122°</code>（64°），<code>90°</code> 为零点，右驱左回收；<b>原生 arc ×3，表底：驱动 3.0 kW / 回收 1.0 kW</b>（数字仍显示实际值，弧满量程饱和）</span></li>
+          <li><span class="k">功率弧</span><span class="v">与主弧同心，底部 <code>58°→122°</code>（64°），<code>90°</code> 为零点，右驱左回收；<b>设备端为单个原生 arc（BG 轨道 + INDIC 动态角度），表底：驱动 3.0 kW / 回收 1.0 kW</b>（数字仍显示实际值，弧满量程饱和）</span></li>
           <li><span class="k">功率读数</span><span class="v"><code>y≈181</code> 基线：数值 22px + 小号单位 <code>kW</code>，回收时前缀小字「回收」</span></li>
           <li><span class="k">状态行</span><span class="v">顶部居中 <code>y≈10.5</code>：2.3px 呼吸点 + 12px 短文案，只表达连接状态</span></li>
-          <li><span class="k">原生控件</span><span class="v">无 canvas：弧 <code>arc×8</code>（主弧 3 + 辉光 2 + 功率 3）、<code>led×13</code>（刻度 9 + 心跳 1 + 引导珠 3）、速度线 <code>obj×10</code></span></li>
+          <li><span class="k">原生控件</span><span class="v">无 canvas：弧 <code>arc×3</code>（主弧 1：BG 轨道/INDIC 进度 + 单层辉光 1 + 功率 1）、<code>led×13</code>（刻度 9 + 心跳 1 + 引导珠 3）、速度线 <code>obj×10</code></span></li>
         </ul>
 
         <h3>配色（固定）</h3>
@@ -247,8 +247,8 @@
         </div>
 
         <div class="note">
-          <b>性能：</b>去掉 224×224 canvas 的整屏清屏与折线重绘（实测卡顿主因）；刻度与引导珠改用 LED，功率弧改用原生 arc，
-          辉光透明度按 8 档量化、LED 颜色与弧角度全部缓存，只在变化时调用 LVGL。
+          <b>性能：</b>去掉 224×224 canvas，并把大弧从 8 个压到 3 个（单主弧=轨道+进度、单层固定透明度辉光、单功率弧），
+          避免每帧多块 200×200 弧重绘与逐帧改 <code>line_opa</code>；刻度与引导珠用 LED，颜色/角度/文本全部缓存，只在变化时调用 LVGL。
         </div>
         <div class="note">
           <b>边界：</b>不显示档位 / 电量 / 电压 / 电流 / 续航 / 里程 / 车模 / 锁车图标；
@@ -267,7 +267,7 @@
         <h2>动效清单 <small>FX · 参考 APEX 座舱并增强</small></h2>
         <ul class="fx-list">
           <li><span class="n">01</span><b>点火扫表自检</b>（0.68s）：解锁/进入仪表时，主弧 0→满→0 往返扫过，9 颗 LED 刻度逐颗点亮；车速数字显示 <b>88</b>、功率显示「自检」，功率弧（原生 arc）从零点向两侧展开又收回。</li>
-          <li class="boost"><span class="n">02</span><b>弧后辉光</b>：主弧背后叠 2 层宽弧（24/12px，原生 arc）做柔光；透明度按速度 8 档量化，Boost 时转为<b>紫红</b>并加亮，避免逐帧改样式。</li>
+          <li class="boost"><span class="n">02</span><b>弧后辉光</b>：主弧背后叠 1 层 22px 宽弧（原生 arc）做柔光；透明度固定不逐帧改样式，仅随分级/Boot 切换颜色（Boost 时转为<b>紫红</b>）。</li>
           <li class="boost"><span class="n">03</span><b>速度线粒子</b>：10 个轻量圆角小方块自圆心两侧向外掠出，速度越高越快；功率 ≥ 2 kW 或加速度 &gt; 2.5 km/h/s 时转为<b>紫红</b>。<em>回收时</em>换成绿色能量线向心收束。</li>
           <li><span class="n">04</span><b>LED 刻度逐颗点亮</b>：9 颗 LED 随车速依次点亮并带同色辉光；≥62 km/h 进入红线区，弧、刻度与车速数字同步 3.5Hz 红/白闪烁；Boost 时非红线刻度转紫红。</li>
           <li><span class="n">05</span><b>零速心跳</b>：车速低于 1 km/h 时，主弧起点（130°）LED 亮度在 80→255 间缓慢呼吸（约 0.54Hz），锁车时略降。</li>
@@ -281,14 +281,14 @@
         <table class="map-table">
           <thead><tr><th>控件 / 资源</th><th>用途</th></tr></thead>
           <tbody>
-            <tr><td>arc × 8</td><td>2 层辉光 + 主弧轨道 / 红线 / 进度 + 功率底弧 / 驱动弧 / 回收弧；功率弧用 <code>arc_set_angles</code> 直接设角度，辉光用 <code>line_opa</code> 调透明度</td></tr>
+            <tr><td>arc × 3</td><td>主弧 1（BG 280° 轨道 + INDIC 进度）、辉光 1（22px，固定 <code>line_opa</code>，不逐帧改样式）、功率 1（BG 轨道 + INDIC 由 <code>arc_set_angles</code> 设角度，颜色只在方向切换时改）</td></tr>
             <tr><td>led × 13</td><td>外圈刻度 9 颗（8px）+ 零速心跳 1（10px）+ 车速引导珠 1（9px）+ 功率引导珠 2（7px）；<code>led_set_bright</code> 控亮度，颜色走 bg / shadow color</td></tr>
             <tr><td>obj × 10</td><td>速度线粒子（圆角小方块，仅行驶 / 回收时移动），替代 canvas 整屏重绘</td></tr>
             <tr><td>label × 8</td><td>车速两位（JBM96 固定字格）、<code>km/h</code>（z12）、功率读数（z22 + z12×2）、状态（z12）</td></tr>
             <tr><td>opposans_m_12/16/22</td><td>单位、状态、功率读数；JBM96 继续复用 <code>/luadb/JBM96.bin</code></td></tr>
             <tr><td>caps</td><td><code>colors=false, images=false</code>：固定配色与版式，配置页自动隐藏个性化卡片</td></tr>
             <tr><td>接口</td><td><code>id="pure"</code> / <code>name="纯净"</code> / <code>thm_pure.lua</code>；仅用 <code>updateDash</code> 的 speed / power，<code>dashClear</code> / <code>setSta</code> 驱动离线与状态；无锁车场景，<code>carFx</code> 可省略</td></tr>
-            <tr><td>性能约束</td><td>无 canvas 清屏 / 重绘；刻度 LED 颜色缓存、功率弧角度缓存；辉光透明度 8 档量化且不逐帧改样式；粒子上限 10、速率 ≤28/s；销毁直接 <code>obj_del(root)</code>（不再需要 canvas 信号回调）</td></tr>
+            <tr><td>性能约束</td><td>仅 3 个 arc（主弧复用 BG 轨道 / INDIC 进度，功率弧单对象双向设角），无 canvas；刻度 LED 颜色缓存、功率弧角度缓存；辉光透明度固定不逐帧改样式；粒子上限 10、速率 ≤28/s；销毁直接 <code>obj_del(root)</code></td></tr>
             <tr><td>register</td><td><code>ui.lua</code>：<code>THEME_ORDER</code> 加 <code>"pure"</code>、<code>THEME_META</code> 加条目、<code>requireTheme</code> 加写死 <code>require "thm_pure"</code> 分支</td></tr>
           </tbody>
         </table>
