@@ -295,7 +295,10 @@ end
 
 function cfgVisible()
     if S.inst and S.inst.cfgVisible then
-        return S.inst.cfgVisible() and true or false
+        local ok, v = pcall(S.inst.cfgVisible)
+        if ok then
+            return v and true or false
+        end
     end
     return false
 end
@@ -317,7 +320,10 @@ end
 
 function dashVisible()
     if S.inst and S.inst.dashVisible then
-        return S.inst.dashVisible() and true or false
+        local ok, v = pcall(S.inst.dashVisible)
+        if ok then
+            return v and true or false
+        end
     end
     return false
 end

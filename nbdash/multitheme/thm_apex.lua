@@ -382,6 +382,9 @@ local g = {
     -- 场景
     scene = "none", -- none / dash / lock
     sceneBusy = false,
+    sceneTarget = nil, -- 场景补间目标("lock"/"dash")
+    sceneDeadline = nil, -- 补间兜底截止时刻(mcu.ticks, uiTick 到点直接落位)
+    sceneGen = 0, -- 场景代次: 新补间/取消时自增, 迟到的 sys.wait 任务据此退出
     lockKnown = false, -- 是否已经知道锁车状态(第一份遥测之后)
     carFirst = true, -- 下一份快照只同步状态, 不播动画
     lockT = 0,
@@ -961,6 +964,15 @@ end
 -- 直接落到某个场景, 不播动画(开机第一帧 / 断链回退 / 从配置页回来)
 sceneSet = function(name)
     g.scene = name
+    if name == "none" then
+        -- 退到配置页/空场: 取消进行中的场景补间(迟到的 sys.wait 任务按代次退出)
+        g.sceneBusy = false
+        g.sceneDeadline = nil
+        g.sceneGen = g.sceneGen + 1
+        g.sceneTarget = nil
+    elseif name == "lock" or name == "dash" then
+        g.sceneTarget = name
+    end
     if name == "lock" then
         lvgl.obj_set_hidden(ui.dash, true)
         lvgl.obj_set_hidden(ui.lockLayer, false)
@@ -983,14 +995,28 @@ sceneSet = function(name)
     end
 end
 
+-- 场景补间兜底: 若 sys.wait 的唤醒消息被 msgbus 丢弃, 补间任务会永久挂起
+-- (半透明/未完成场景), 这里在 uiTick 里按截止时刻直接落到目标场景并作废迟到任务
+local function sceneWatchdog()
+    if g.sceneBusy and g.sceneDeadline and mcu.ticks() >= g.sceneDeadline then
+        local target = g.sceneTarget or (g.locked and "lock" or "dash")
+        g.sceneBusy = false
+        g.sceneDeadline = nil
+        g.sceneGen = g.sceneGen + 1
+        if g.on and (target == "lock" or target == "dash") then
+            sceneSet(target)
+        end
+    end
+end
+
 -- 锁车: 仪表淡出 → 锁车环/小锁淡入 + 车模从右侧滑入
-local function playLock()
+local function playLock(gen)
     sys.taskInit(function()
-        if not alive then return end
+        if not alive or gen ~= g.sceneGen then return end
         if g.scene == "dash" then
             ui.dashFade(0, 0, 255, 0, DASH_FADE_MS)
             sys.wait(DASH_FADE_MS + 30)
-            if not alive then return end
+            if not alive or gen ~= g.sceneGen then return end
             lvgl.obj_set_hidden(ui.dash, true)
         end
         g.scene = "lock"
@@ -1002,24 +1028,25 @@ local function playLock()
         carSnap(CAR_OFF_X, 0)
         ui.carRun(CAR_OFF_X, CAR_X, 0, 255, CAR_IN_MS)
         sys.wait(CAR_IN_MS + 50)
-        if not alive then return end
+        if not alive or gen ~= g.sceneGen then return end
         carSnap(CAR_X, 255)
         lvgl.obj_set_style_local_opa_scale(ui.lockLayer, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+        g.sceneDeadline = nil
         g.sceneBusy = false
     end)
 end
 
 -- 解锁: 车模右滑退场 + 锁车环淡出 → 仪表淡入 + 点火扫表
-local function playUnlock()
+local function playUnlock(gen)
     sys.taskInit(function()
-        if not alive then return end
+        if not alive or gen ~= g.sceneGen then return end
         g.scene = "dash"
         lvgl.obj_set_hidden(ui.car, false)
         lvgl.obj_set_hidden(ui.lockLayer, false)
         ui.carRun(CAR_X, CAR_OFF_X, 255, 0, CAR_OUT_MS, "ease_in")
         ui.lockFade(0, 0, 255, 0, LOCK_FADE_MS)
         sys.wait(CAR_OUT_MS + 40)
-        if not alive then return end
+        if not alive or gen ~= g.sceneGen then return end
         lvgl.obj_set_hidden(ui.car, true)
         lvgl.obj_set_hidden(ui.lockLayer, true)
         carSnap(CAR_X, 255)
@@ -1031,8 +1058,9 @@ local function playUnlock()
         g.bootMs = BOOT_MS
         g.fxRedraw = true
         sys.wait(DASH_FADE_MS + 30)
-        if not alive then return end
+        if not alive or gen ~= g.sceneGen then return end
         lvgl.obj_set_style_local_opa_scale(ui.dash, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+        g.sceneDeadline = nil
         g.sceneBusy = false
     end)
 end
@@ -1049,6 +1077,7 @@ local function carFx(kind)
     if previewMode then
         -- 预览模式: 直接切场景(不建 sys.wait 补间任务、不置 sceneBusy)
         g.sceneBusy = false
+        g.sceneDeadline = nil
         g.lockKnown = true
         sceneSet(locked and "lock" or "dash")
         return true
@@ -1058,10 +1087,15 @@ local function carFx(kind)
     end
     g.sceneBusy = true
     g.lockKnown = true
+    g.sceneTarget = locked and "lock" or "dash"
+    -- 兜底截止时刻: sys.wait 任务若因定时器消息丢失而卡死, uiTick 到点直接落位
+    g.sceneDeadline = mcu.ticks() + 4000
+    g.sceneGen = g.sceneGen + 1
+    local gen = g.sceneGen
     if locked then
-        playLock()
+        playLock(gen)
     else
-        playUnlock()
+        playUnlock(gen)
     end
     return true
 end
@@ -1599,6 +1633,7 @@ end
 -- 每帧: 平滑 + 弧 + 功率 + 电量 + 档位 + 粒子/闪烁
 ------------------------------------------------------------
 local function uiTick(dt)
+    sceneWatchdog() -- 场景补间兜底(丢失 sys.wait 唤醒时的自愈)
     if ui.cont == nil or not g.on then
         return
     end

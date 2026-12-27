@@ -70,6 +70,24 @@ function record(txt)
     end
 end
 
+-- 事件回调保护: LuatOS 的 msgbus 回调(Lua 任务主循环内)一旦抛错且未捕获,
+-- 会直接冲出 sys.run() 让整个 Lua 调度循环退出(屏幕永久停在当前帧)。
+-- 所有外部事件入口统一包一层 pcall, 出错只记录日志, 不影响主循环。
+local function safeSub(tag, fn)
+    return function(...)
+        local ok, err = pcall(fn, ...)
+        if not ok then
+            local msg = tostring(err)
+            log.error("nbdash", "事件回调异常", tostring(tag), msg)
+            pcall(record, "回调异常 " .. tostring(tag) .. ": " .. msg)
+        end
+    end
+end
+
+local function nbOn(ev, fn)
+    nbdash.on(ev, safeSub(ev, fn))
+end
+
 -- 配对凭证必须是 32 字节原始串
 local function keyValid(k)
     return type(k) == "string" and #k == 32
@@ -150,11 +168,13 @@ local CONN_TIMEOUT_MSG = "未找到车辆, 已停止蓝牙重试"
 local CONN_TIMEOUT_RING = "未找到车辆"
 
 local connWatchGen = 0        -- 看门狗代号(自增作废旧定时任务)
+local connWatchAt = nil       -- 看门狗到期时刻 mcu.ticks()，nil 表示未启动
 local connWanted = false      -- 当前流程是否期望连接车辆(显式停止后置 false)
 local connTimedOut = false    -- 是否已因超时停止(防止重复触发/迟到事件改写 UI)
 local failCount = 0           -- 连续会话失败计数(多次失败退回配置页)
 local apClientUp = false      -- 手机是否已接入 AP(用于优先让出射频给 DHCP/HTTP)
 local blePausedByAp = false   -- 蓝牙重试是否因手机接入而临时暂停(手机离开后恢复)
+local apResumeAt = nil        -- 手机离开 AP 后恢复蓝牙的到期时刻，nil 表示无待办
 local webPairing = false      -- 网页发起的连接/配对流程(不被 AP 接入事件打断)
 
 local function errColor()
@@ -173,11 +193,13 @@ end
 
 local function connWatchCancel()
     connWatchGen = connWatchGen + 1
+    connWatchAt = nil
 end
 
 -- 主动停止 BLE 并取消看门狗(清除配置/配对失败/多次失败等显式收尾)
 local function stopConnBle(reason)
     connWatchGen = connWatchGen + 1
+    connWatchAt = nil
     connWanted = false
     if reason then
         record(reason)
@@ -186,36 +208,49 @@ local function stopConnBle(reason)
 end
 
 -- 启动 20s 看门狗(仅已保存有效 key 时生效; 重复调用会顶掉上一轮)
+--   注意: 这里只记录到期时刻，由 30ms 循环定时器(uiRefreshTick)检查触发。
+--   不能再用 sys.taskInit+sys.wait：LuatOS 的 msgbus 队列满时会静默丢弃
+--   一次性定时器消息，sys.wait 的任务将永久挂起；循环定时器丢一帧下帧续上。
 local function connWatchArm()
     if not hasCred() then
+        connWatchAt = nil
         return
     end
     connWatchGen = connWatchGen + 1
-    local my = connWatchGen
-    sys.taskInit(function()
-        sys.wait(CONN_WATCH_MS)
-        if my ~= connWatchGen or not connWanted or connTimedOut then
-            return
-        end
-        if nbdash.connected() or nbdash.state() == nbdash.STATE_READY then
-            return
-        end
-        -- 20s 仍未连上: 停止 BLE(释放射频窗口) + 显式报错
-        connTimedOut = true
-        connWanted = false
-        webPairing = false
-        connWatchGen = connWatchGen + 1
-        pcall(nbdash.stop)
-        log.warn("nbdash", "20s 内未连接上车辆, 已停止 BLE 重试(让出射频窗口)")
-        record("连接超时20s, 已停止BLE重试")
-        local col = errColor()
-        setStatus(CONN_TIMEOUT_MSG, col)
-        dashClear(CONN_TIMEOUT_RING, col)
-    end)
+    connWatchAt = mcu.ticks() + CONN_WATCH_MS
+end
+
+-- 看门狗检查(由刷新循环每帧调用)
+local function connWatchCheck(now)
+    if not connWatchAt then
+        return
+    end
+    if now < connWatchAt then
+        return
+    end
+    connWatchAt = nil
+    if not connWanted or connTimedOut then
+        return
+    end
+    if nbdash.connected() or nbdash.state() == nbdash.STATE_READY then
+        return
+    end
+    -- 20s 仍未连上: 停止 BLE(释放射频窗口) + 显式报错
+    connTimedOut = true
+    connWanted = false
+    webPairing = false
+    connWatchGen = connWatchGen + 1
+    pcall(nbdash.stop)
+    log.warn("nbdash", "20s 内未连接上车辆, 已停止 BLE 重试(让出射频窗口)")
+    record("连接超时20s, 已停止BLE重试")
+    local col = errColor()
+    setStatus(CONN_TIMEOUT_MSG, col)
+    dashClear(CONN_TIMEOUT_RING, col)
 end
 
 -- 手机离开 AP 后恢复被暂停的蓝牙连接(延迟调用, 期间若手机重连则放弃)
 local function resumeBleAfterAp()
+    apResumeAt = nil
     if apClientUp or not blePausedByAp then
         return
     end
@@ -431,8 +466,9 @@ sys.taskInit(function()
     --   把 2.4G 射频窗口让给 DHCP 和 HTTP, 避免手机拿不到 IP 后超时断开;
     --   手机离开 AP 后延迟恢复蓝牙重试。
     --------------------------------------------------------
-    sys.subscribe("WLAN_AP_CONNECTED", function()
+    sys.subscribe("WLAN_AP_CONNECTED", safeSub("WLAN_AP_CONNECTED", function()
         apClientUp = true
+        apResumeAt = nil
         if webPairing then
             return -- 网页主动配对中, 不能停蓝牙
         end
@@ -445,27 +481,23 @@ sys.taskInit(function()
             record("手机已接入AP, 暂停蓝牙让出射频")
             setStatus("手机已接入, 蓝牙已暂停")
         end
-    end)
+    end))
 
-    sys.subscribe("WLAN_AP_STA_IP_READY", function(_, ip)
+    sys.subscribe("WLAN_AP_STA_IP_READY", safeSub("WLAN_AP_STA_IP_READY", function(_, ip)
         record("手机已获取IP " .. tostring(ip))
-    end)
+    end))
 
-    sys.subscribe("WLAN_AP_DISCONNECTED", function()
+    sys.subscribe("WLAN_AP_DISCONNECTED", safeSub("WLAN_AP_DISCONNECTED", function()
         apClientUp = false
         if blePausedByAp then
-            sys.taskInit(function()
-                sys.wait(1500) -- 给手机重连/DHCP 收尾留时间
-                if apClientUp then
-                    return
-                end
-                resumeBleAfterAp()
-            end)
+            -- 给手机重连/DHCP 收尾留 1.5s；不再用 sys.taskInit+sys.wait，
+            -- 由刷新循环按 apResumeAt 截止时刻触发(避免一次性唤醒消息丢失)。
+            apResumeAt = mcu.ticks() + 1500
         end
-    end)
+    end))
 
     -- 扫描结果(含名称/RSSI/MAC)
-    nbdash.on("scan", function(name, rssi, mac)
+    nbOn("scan", function(name, rssi, mac)
         if not scanBusy then
             return -- 忽略非扫描期间(如启动预初始化空扫描)的事件
         end
@@ -473,7 +505,7 @@ sys.taskInit(function()
         setStatus(string.format("扫描中 发现%d 保留%d", scanStats.seen, #scanResults))
     end)
 
-    nbdash.on("scan_done", function()
+    nbOn("scan_done", function()
         if not scanBusy then
             return -- 忽略预初始化空扫描迟到的 scan_done
         end
@@ -484,7 +516,7 @@ sys.taskInit(function()
             scanStats.seen or 0, #scanResults))
     end)
 
-    nbdash.on("connected", function(mtu)
+    nbOn("connected", function(mtu)
         -- 已建立 BLE 链路: 撤销"未找到车辆"超时看门狗
         connWatchCancel()
         if connTimedOut then
@@ -502,12 +534,12 @@ sys.taskInit(function()
         end
     end)
 
-    nbdash.on("pair_ready", function()
+    nbOn("pair_ready", function()
         record("车机就绪, 等待 P 键")
         setStatus("请短按车上的 P 键")
     end)
 
-    nbdash.on("pair_done", function(key)
+    nbOn("pair_done", function(key)
         record(string.format("配对成功 key=%dB", #key))
         fskv.set(NB_NAME_KEY, nbdash.target() or STATUS.BAT_NAME)
         fskv.set(NB_KEY_KEY, key)
@@ -523,7 +555,7 @@ sys.taskInit(function()
         connWatchArm()
     end)
 
-    nbdash.on("pair_fail", function(reason)
+    nbOn("pair_fail", function(reason)
         record("配对失败 " .. tostring(reason))
         webPairing = false
         stopConnBle()
@@ -534,7 +566,7 @@ sys.taskInit(function()
         end
     end)
 
-    nbdash.on("ready", function()
+    nbOn("ready", function()
         failCount = 0
         webPairing = false
         connWatchCancel()
@@ -545,7 +577,7 @@ sys.taskInit(function()
         dashShow(true)
     end)
 
-    nbdash.on("disconnected", function(reason)
+    nbOn("disconnected", function(reason)
         if connTimedOut or not connWanted then
             -- 显式停止(清除/配对失败/超时)后的迟到断链事件: 不改写 UI
             record("断链 0x" .. string.format("%02X", reason) .. " (已停止, 忽略)")
@@ -564,7 +596,7 @@ sys.taskInit(function()
     end)
 
     -- 会话失败: 清读数 + 状态; 连续多次失败退回配置引导(避免无限重试)
-    nbdash.on("fail", function(reason)
+    nbOn("fail", function(reason)
         failCount = failCount + 1
         log.warn("nbdash", "会话失败", reason)
         record("会话失败 " .. tostring(reason))
@@ -581,11 +613,11 @@ sys.taskInit(function()
         end
     end)
 
-    nbdash.on("state", function(st, msg)
+    nbOn("state", function(st, msg)
         record("状态 " .. (STATE_NAMES[st] or st) .. " " .. tostring(msg))
     end)
 
-    nbdash.on("read", function(board, reg, payload)
+    nbOn("read", function(board, reg, payload)
         record(string.format("raw %02X/%02X %s", board, reg,
             payload and payload:toHex() or ""))
     end)
@@ -646,40 +678,73 @@ end)
 -- 刷新循环
 --   动效侧: 30ms 一帧(车速/功率/电量缓动 + 粒子 + 闪烁)
 --   数据侧: 每 5 帧(约 150ms)取一次 nbdash 快照, 只写目标值
+--
+--   ⚠ 必须用 sys.timerLoopStart 循环定时器，不能用
+--   sys.taskInit + while true do sys.wait(30) end：
+--   LuatOS 的 msgbus 队列(256)满时 luat_timer_callback 会静默丢弃
+--   一次性定时器消息，而 sys.wait 只挂一个一次性定时器 —— 消息一丢，
+--   这个任务就永久挂起（Lua 还在跑、看门狗还在喂，但画面永远停在当前帧）。
+--   循环定时器每 30ms 重新投递消息，丢一帧下一帧自动续上。
+--   连接看门狗、手机离开 AP 后恢复蓝牙等延时动作也统一放到这里按
+--   截止时刻检查，不再依赖 sys.wait 的一次性唤醒。
 ------------------------------------------------------------
-sys.taskInit(function()
-    local logTick = 0
-    local frame = 0
-    local t0 = mcu.ticks()
-    while 1 do
-        sys.wait(30)
+local refreshFrame = 0
+local refreshLogTick = 0
+local refreshT0 = nil
+local refreshErrCnt = 0
 
+local function uiRefreshTick()
+    local ok, err = pcall(function()
         local now = mcu.ticks()
-        local dt = (now - t0) / 1000
-        if dt <= 0 or dt > 0.3 then
-            dt = 0.033 -- 首次/卡顿保护
+
+        -- 延时动作: 连接超时看门狗 / 手机离开 AP 后恢复蓝牙
+        connWatchCheck(now)
+        if apResumeAt and now >= apResumeAt then
+            apResumeAt = nil
+            if not apClientUp then
+                resumeBleAfterAp()
+            end
         end
-        t0 = now
+
+        local dt
+        if refreshT0 == nil then
+            dt = 0.033 -- 第一帧
+        else
+            dt = (now - refreshT0) / 1000
+            if dt <= 0 or dt > 0.3 then
+                dt = 0.033 -- 卡顿/时间跳变保护
+            end
+        end
+        refreshT0 = now
         uiTick(dt)
 
-        frame = frame + 1
-        if frame >= 5 then
-            frame = 0
+        refreshFrame = refreshFrame + 1
+        if refreshFrame >= 5 then
+            refreshFrame = 0
             if dashVisible() and nbdash.connected()
                 and nbdash.state() == nbdash.STATE_READY then
                 local info = nbdash.info()
                 if info then
                     updateDash(info)
-                    logTick = logTick + 1
-                    if logTick >= 20 then
-                        logTick = 0
+                    refreshLogTick = refreshLogTick + 1
+                    if refreshLogTick >= 20 then
+                        refreshLogTick = 0
                         log.info("nbdash", json.encode(info))
                     end
                 end
             end
         end
+    end)
+    if not ok then
+        refreshErrCnt = refreshErrCnt + 1
+        if refreshErrCnt == 1 or refreshErrCnt % 50 == 0 then
+            log.error("nbdash", "刷新循环异常(已忽略, 继续运行)", tostring(err), "次数", refreshErrCnt)
+        end
     end
-end)
+end
+
+-- 循环定时器: 每次到期重新入队，msgbus 丢帧也能自动续上
+sys.timerLoopStart(uiRefreshTick, 30)
 
 -- AP + HTTP 配置服务(必须放在 main 的函数定义之后: 回调里要用到它们)
 require "wlanfuc"

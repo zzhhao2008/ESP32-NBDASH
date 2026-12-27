@@ -33,40 +33,66 @@ if wdt then
 end
 
 require "drv"
+-- 不依赖 drv 里 500ms 一次性定时器开背光(唤醒消息若丢失会黑屏)；直接点亮一次
+if type(setBL) == "function" then
+    pcall(setBL, 100)
+end
 
 ui = {}
 require "ui" -- 主题管理器: 根据 UI_THEME_FORCE / 已保存配置 require 对应 thm_xxx
 
 local DEMO = require "thm_demo"
 
-sys.taskInit(function()
-    -- 等 LCD / LVGL 启动稳定后再绘制
-    sys.wait(300)
-    setSta("在线")
-    configShow(false)
-    dashShow(false)
-    sys.wait(120)
-    local info0 = DEMO.snap(0)
-    if info0 then
-        updateDash(info0)
-    end
-    dashShow(true)
-    log.info("nbdash-multitheme-demo", "演示启动, 主题=" .. tostring(uiThemeCurrent() or "")
-        .. ", 一轮 " .. DEMO.CYCLE .. "s")
+-- 逐帧驱动用 30ms 循环定时器，而不是 sys.taskInit + while true do sys.wait(30) end：
+-- LuatOS 的 msgbus 队列满时会丢弃一次性定时器消息，sys.wait 只挂一个一次性
+-- 定时器，消息一丢任务就永久挂起 → 演示画面停在第一帧。循环定时器丢一帧
+-- 下一帧自动续上；开机等待也用"时间点到哪一步"的状态推进，不依赖 sys.wait。
+local bootAt = mcu.ticks()
+local phase = 0          -- 0 等开机稳定 / 1 等入场延时 / 2 已启动
+local armAt = 0
+local t, frame = 0, 0
+local offline = false
+local lastPhase = ""
+local lastTick = nil
 
-    local t = 0
-    local frame = 0
-    local offline = false
-    local phase = ""
-    local last = mcu.ticks()
-    while true do
-        sys.wait(30)
+local function demoStep()
+    local ok, err = pcall(function()
         local now = mcu.ticks()
-        local dt = (now - last) / 1000
+        if phase == 0 then
+            if now - bootAt < 300 then
+                return
+            end
+            setSta("在线")
+            configShow(false)
+            dashShow(false)
+            phase = 1
+            armAt = now + 120
+            return
+        end
+        if phase == 1 then
+            if now < armAt then
+                return
+            end
+            local info0 = DEMO.snap(0)
+            if info0 then
+                updateDash(info0)
+            end
+            dashShow(true)
+            log.info("nbdash-multitheme-demo", "演示启动, 主题=" .. tostring(uiThemeCurrent() or "")
+                .. ", 一轮 " .. DEMO.CYCLE .. "s")
+            lastTick = now
+            phase = 2
+            return
+        end
+
+        if lastTick == nil then
+            lastTick = now
+        end
+        local dt = (now - lastTick) / 1000
         if dt <= 0 or dt > 0.3 then
             dt = 0.033
         end
-        last = now
+        lastTick = now
         t = t + dt
         if t >= DEMO.CYCLE then
             t = t - DEMO.CYCLE
@@ -78,8 +104,8 @@ sys.taskInit(function()
         if frame >= 5 then
             frame = 0
             local ph = DEMO.phase(t)
-            if ph ~= phase then
-                phase = ph
+            if ph ~= lastPhase then
+                lastPhase = ph
                 log.info("nbdash-multitheme-demo", string.format("t=%5.1fs  %s", t, ph))
             end
             local info, off = DEMO.snap(t)
@@ -99,8 +125,13 @@ sys.taskInit(function()
                 updateDash(info)
             end
         end
+    end)
+    if not ok then
+        log.error("nbdash-multitheme-demo", "刷新异常(已忽略)", tostring(err))
     end
-end)
+end
+
+sys.timerLoopStart(demoStep, 30)
 
 -- 启动系统主循环
 sys.run()

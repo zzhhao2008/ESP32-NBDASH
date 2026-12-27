@@ -26,6 +26,8 @@ STUB = r"""
 -- ===================== 虚拟时钟 / 任务调度 =====================
 NOW = 0
 tasks = {}
+loopTimers = {}
+loopTimerSeq = 0
 logCounts = {}
 logLines = {}
 OBJDEL, ANIMFREE, ANIMDEL, OBJS = 0, 0, 0, {}
@@ -43,10 +45,42 @@ function sys.wait(ms)
     return coroutine.yield(ms or 1)
 end
 function sys.timerStart(fn, ms) return 1 end
-function sys.timerStop() end
-function sys.timerLoopStart() end
+function sys.timerStop(id) if id then loopTimers[id] = nil end end
+function sys.timerLoopStart(fn, ms, ...)
+    assert(type(fn) == "function", "timerLoopStart 回调需函数")
+    assert(type(ms) == "number" and ms > 0, "timerLoopStart 周期非法")
+    loopTimerSeq = loopTimerSeq + 1
+    loopTimers[loopTimerSeq] = { fn = fn, period = ms, nextAt = NOW + ms, args = { ... } }
+    return loopTimerSeq
+end
 function sys.subscribe() end
 function sys.run() end
+
+function fireLoopTimers()
+    local guard = 0
+    while true do
+        local bestId, best = nil, nil
+        for id, lt in pairs(loopTimers) do
+            if lt.nextAt <= NOW and (best == nil or lt.nextAt < best.nextAt) then
+                bestId, best = id, lt
+            end
+        end
+        if not best then break end
+        guard = guard + 1
+        assert(guard < 100000, "loop timer 回调过密(死循环)")
+        best.nextAt = best.nextAt + best.period
+        best.fn(table.unpack(best.args, 1, #best.args))
+    end
+end
+function advance(ms)
+    local target = NOW + ms
+    while NOW < target do
+        NOW = NOW + 10
+        if NOW > target then NOW = target end
+        fireLoopTimers()
+        resumeDue()
+    end
+end
 
 function resumeDue()
     local i = 1
@@ -380,6 +414,7 @@ stepFrameCount = 0
 function stepFrame(n)
     for _ = 1, (n or 1) do
         NOW = NOW + 30
+        fireLoopTimers()
         resumeDue()
         stepFrameCount = stepFrameCount + 1
         if uiTick then uiTick(0.03) end
@@ -617,12 +652,11 @@ print("  PASS UI_THEME_FORCE 优先")
 TEST_E = r"""
 print("== E. previews/main.lua 离线演示(2 轮 34s) ==")
 assert(loadfile("previews/main.lua"))()
-assert(#tasks >= 1, "previews/main.lua 未创建任务")
 assert(uiThemeCurrent() == "ntm", "previews/main.lua 默认 THEME=ntm")
+assert(next(loopTimers) ~= nil, "previews/main.lua 应由循环定时器驱动")
 local frames = 0
 while frames < 2500 do
-    NOW = NOW + 30
-    resumeDue()
+    advance(30)
     frames = frames + 1
 end
 assert((logCounts.err or 0) == 0, "演示出现 log.error")
@@ -666,10 +700,9 @@ httpsrv = { start = function(port, handler) srvHandler = handler; return true en
 _G.require_orig = require
 -- wlanfuc 内部没有 require，直接 loadfile
 assert(loadfile("wlanfuc.lua"))()
--- 推进 wlanfuc 初始化任务直到 httpsrv.start
+-- 推进 wlanfuc 初始化(循环定时器状态机)直到 httpsrv.start
 for i = 1, 20 do
-    NOW = NOW + 500
-    resumeDue()
+    advance(500)
     if srvHandler then break end
 end
 assert(srvHandler ~= nil, "httpsrv.start 未调用")
@@ -798,6 +831,38 @@ assert((DOUBLEFREE or 0) == 0, "pure 销毁 canvas 未解除 _canvas_gc → zbuf
 print("  PASS 纯净主题 原生 arc/LED 点火/超表底/离线/恢复/销毁")
 """
 
+TEST_H = r"""
+print("== H. 场景补间看门狗: sys.wait 唤醒丢失后由 uiTick 自愈 ==")
+require "ui"
+assert(uiThemeCurrent() == "def", "默认 def")
+configShow(false)
+dashShow(true)
+updateDash(info({ locked = true }))
+stepFrame(5)
+local function carImg()
+    for _, o in ipairs(OBJS) do
+        if o.kind == "img" and not o.deleted and o.src == "/luadb/car.png" then return o end
+    end
+end
+local car = carImg()
+assert(car ~= nil, "def 应创建车模 img")
+assert(car.hidden == false, "锁车画面应显示车模")
+-- 解锁 → playUnlock 建 sys.wait 补间任务；把新任务全部标 dead 模拟唤醒消息丢失
+local before = #tasks
+updateDash(info({ locked = false }))
+assert(#tasks > before, "解锁应启动 playUnlock 补间任务")
+for i = before + 1, #tasks do tasks[i].dead = true end
+assert(car.hidden == false, "补间刚开始车模尚未隐藏")
+-- 推过 4000ms 兜底截止时刻(不跑挂起任务，只走 uiTick)
+for i = 1, 140 do
+    NOW = NOW + 30
+    uiTick(0.03)
+end
+assert(car.hidden == true, "兜底截止后应直接落到仪表场景(车模隐藏)")
+assert((logCounts.err or 0) == 0, "不应有 log.error")
+print("  PASS 场景补间看门狗兜底(车模隐藏/仪表落位)")
+"""
+
 CASES = [
     ("A", TEST_A, {}),
     ("B", TEST_B, {}),
@@ -807,7 +872,25 @@ CASES = [
     ("G", TEST_G, {}),
     ("E", TEST_E, {}),
     ("F", TEST_F, {}),
+    ("H", TEST_H, {}),
 ]
+
+def code_only(path):
+    out = []
+    for line in open(path, encoding="utf-8"):
+        i = line.find("--")
+        if i >= 0:
+            line = line[:i]
+        out.append(line)
+    return "".join(out)
+
+# 静态守护: 主刷新/演示/AP 启动不得再依赖 sys.wait 的一次性定时器唤醒
+mcode = code_only("main.lua")
+assert "sys.wait(" not in mcode, "main.lua 不得再用 sys.wait 驱动刷新循环/看门狗"
+assert "sys.timerLoopStart(uiRefreshTick" in mcode, "main.lua 刷新循环需由循环定时器驱动"
+assert "sys.wait(" not in code_only("previews/main.lua"), "previews/main.lua 不得依赖 sys.wait"
+wcode = code_only("wlanfuc.lua")
+assert "sys.wait(500)" not in wcode and "sys.wait(1000)" not in wcode, "wlanfuc 启动不得依赖 sys.wait"
 
 failed = 0
 for name, code, fskv_init in CASES:

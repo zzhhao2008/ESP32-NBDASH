@@ -768,52 +768,93 @@ end
 
 ------------------------------------------------------------
 -- 启动 AP + HTTP 服务
+--   注意: 这里不再用 sys.taskInit + sys.wait(500/1000) 做延时。
+--   LuatOS 的 msgbus 队列满时会丢弃一次性定时器消息(sys.wait 只挂一个
+--   一次性定时器)，消息一丢启动任务永久挂起 → AP/HTTP 永远起不来。
+--   改用 100ms 循环定时器按截止时刻推进各步骤，丢一帧下帧续上。
 ------------------------------------------------------------
-sys.taskInit(function()
-    wlan.init()
-    local mac = wlan.getMac() or ""
-    STATUS.MAC = mac
-    AP_SSID = "DASH_" .. string.sub(mac, -4)
-    wlan.hostname(AP_SSID)
-    log.info("wlan", "MAC", mac, "AP", AP_SSID)
+local wlanBootTimer = nil
+local wlanBootStage = 0     -- 0 未初始化(首帧) / 1 等 AP 稳定 / 2 重试 HTTP / 3 完成
+local wlanBootAt = 0
+local wlanHttpTry = 0
 
-    wlan.setMode(wlan.AP)
-    local ok = wlan.createAP(AP_SSID, AP_PASS,"192.168.4.1", "255.255.255.0", 8)
-    log.info("wlan", "createAP", ok, AP_SSID)
-
-    sys.wait(500)
-
-    -- AP 信息就绪: 回填屏幕引导页的 SSID / 密钥 / 二维码
-    pcall(refreshCfg)
-
-    -- 两行诊断: AP 网卡地址 + 剩余内存(端口起不来常见就这两条原因)
-    if socket and socket.localIP then
-        log.info("wlan", "AP IP", socket.localIP(socket.LWIP_AP))
+local function wlanBootStop()
+    if wlanBootTimer then
+        pcall(sys.timerStop, wlanBootTimer)
+        wlanBootTimer = nil
     end
-    if rtos and rtos.meminfo then
-        pcall(function()
-            local m, l = rtos.meminfo(), rtos.meminfo("lua")
-            log.info("wlan", "mem sys", m and (m.used .. "/" .. m.total) or "?",
-                "lua", l and (l.used .. "/" .. l.total) or "?")
-        end)
-    end
+end
 
-    -- httpsrv 起不来就再试几次(端口没监听 = 手机报"拒绝连接")
-    local ret
-    for i = 1, 5 do
-        ok, ret = pcall(httpsrv.start, 80, srv)
-        log.info("wlan", "httpsrv.start", ok, ret, "try", i)
-        if ok and ret ~= false then
-            break
-        end
-        sys.wait(1000)
-    end
-
+local function wlanHttpTryStart()
+    wlanHttpTry = wlanHttpTry + 1
+    local ok, ret = pcall(httpsrv.start, 80, srv)
+    log.info("wlan", "httpsrv.start", ok, ret, "try", wlanHttpTry)
     if ok and ret ~= false then
         setStatus("等待手机配置")
         log.info("wlan", "配置页就绪 http://192.168.4.1/")
-    else
+        wlanBootStage = 3
+        wlanBootStop()
+        return
+    end
+    if wlanHttpTry >= 5 then
         setStatus("配置服务启动失败")
         log.error("wlan", "httpsrv 启动失败, 手机将无法打开配置页")
+        wlanBootStage = 3
+        wlanBootStop()
+        return
     end
-end)
+    wlanBootStage = 2
+    wlanBootAt = mcu.ticks() + 1000
+end
+
+local function wlanBootStep()
+    local ok, err = pcall(function()
+        local now = mcu.ticks()
+        if wlanBootStage == 0 then
+            wlanBootStage = 1
+            wlan.init()
+            local mac = wlan.getMac() or ""
+            STATUS.MAC = mac
+            AP_SSID = "DASH_" .. string.sub(mac, -4)
+            wlan.hostname(AP_SSID)
+            log.info("wlan", "MAC", mac, "AP", AP_SSID)
+
+            wlan.setMode(wlan.AP)
+            local okap = wlan.createAP(AP_SSID, AP_PASS, "192.168.4.1", "255.255.255.0", 8)
+            log.info("wlan", "createAP", okap, AP_SSID)
+            wlanBootAt = now + 500
+            return
+        end
+
+        if now < wlanBootAt then
+            return
+        end
+
+        if wlanBootStage == 1 then
+            -- AP 信息就绪: 回填屏幕引导页的 SSID / 密钥 / 二维码
+            pcall(refreshCfg)
+
+            -- 两行诊断: AP 网卡地址 + 剩余内存(端口起不来常见就这两条原因)
+            if socket and socket.localIP then
+                log.info("wlan", "AP IP", socket.localIP(socket.LWIP_AP))
+            end
+            if rtos and rtos.meminfo then
+                pcall(function()
+                    local m, l = rtos.meminfo(), rtos.meminfo("lua")
+                    log.info("wlan", "mem sys", m and (m.used .. "/" .. m.total) or "?",
+                        "lua", l and (l.used .. "/" .. l.total) or "?")
+                end)
+            end
+            wlanBootStage = 3
+            wlanHttpTryStart()
+        elseif wlanBootStage == 2 then
+            wlanHttpTryStart()
+        end
+    end)
+    if not ok then
+        -- 单帧异常不能拖死整个刷新循环；下一帧继续推进
+        log.error("wlan", "启动流程异常", tostring(err))
+    end
+end
+
+wlanBootTimer = sys.timerLoopStart(wlanBootStep, 100)
