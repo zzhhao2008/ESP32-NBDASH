@@ -29,6 +29,7 @@
 | `previews/_dryrun.py` | lupa + LVGL 桩干跑测试：启动/热切换/预览四主题全时间轴/纯净主题专项/HTTP 路由 |
 | `JBM96.bin` | NTM 车速数字字体（`thm_ntm.lua` 从 `/luadb/JBM96.bin` 加载，缺失回退 `opposans_m_22`） |
 | `JBM56.bin` / `car.png` / `lock.png` | APEX / 默认主题的车速字体、车模、小锁（`/luadb/...`） |
+| `ReleaseNote_v1.4.0.md` | v1.4.0 发版说明（预览卡死 / WiFi 共存 / 扫描与图片加载修复，配套固件 V1008_15） |
 
 ## 鸟瞰：主题如何接入与切换
 
