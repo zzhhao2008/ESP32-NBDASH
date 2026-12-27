@@ -8,7 +8,7 @@
 --   注: 无按键、无扫描列表 UI; 扫描/日志/清除配置都在网页上
 ------------------------------------------------------------
 PROJECT = "NBDASH_MULTITHEME"
-VERSION = "1.3.2"
+VERSION = "1.4.0"
 -- sys库是标配
 _G.sys = require("sys")
 _G.sysplus = require("sysplus")
@@ -51,6 +51,9 @@ scanBusy = false -- 扫描进行中(防重入)
 scanStats = { seen = 0, kept = 0 } -- 本轮扫描: 扫到的设备总数 / 当前保留数
 local SCAN_MAX = 10       -- 最多保存 10 个结果, 避免网页 JSON 过大/HTTP 失败
 local SCAN_RSSI_MIN = -80 -- RSSI < -80 的设备直接丢弃
+local lastScanStatusAt = 0 -- 扫描期间状态栏刷新节流(减轻 LVGL/msgbus 压力)
+local scanWatchAt = nil    -- 扫描看门狗到期时刻(mcu.ticks()), 防 scan_done 事件丢失导致 scanBusy 卡死
+local SCAN_WATCH_MS = 18000 -- 15s 扫描 + 3s 余量
 
 -- 事件历史(网页 /logs 可见): 最新在前
 hist = {}
@@ -340,17 +343,36 @@ function startScan()
     scanBusy = true
     scanResults = {}
     scanStats = { seen = 0, kept = 0 }
+    lastScanStatusAt = 0
+    scanWatchAt = mcu.ticks() + SCAN_WATCH_MS
     record("发起扫描")
     setStatus("开始扫描 发现0 保留0")
     sys.taskInit(function()
         local ok, rc = nbdash.scan(15000)
         if not ok then
             scanBusy = false
+            scanWatchAt = nil
             record("扫描启动失败 rc=" .. tostring(rc))
             setStatus("扫描启动失败, 请重试")
         end
     end)
     return true, "已开始扫描"
+end
+
+-- 扫描看门狗检查(由 30ms 循环定时器 uiRefreshTick 调用)
+--   BLE 扫描期间大量 scan 事件会挤占 msgbus(256), 若 scan_done 事件被丢弃,
+--   scanBusy 会一直为真、网页 /scanRes 永远返回 scanning=true; 到点强制收尾。
+local function scanWatchCheck(now)
+    if not scanBusy or not scanWatchAt or now < scanWatchAt then
+        return
+    end
+    scanWatchAt = nil
+    scanBusy = false
+    pcall(nbdash.stop_scan)
+    record(string.format("扫描看门狗超时, 发现 %d 台, 保留 %d 台",
+        scanStats.seen or 0, #scanResults))
+    setStatus(string.format("扫描完成 发现%d 保留%d",
+        scanStats.seen or 0, #scanResults))
 end
 
 -- 网页 /scanRes: 扫描结果(MAC 转十六进制字符串)
@@ -393,6 +415,7 @@ function applyDevice(mac, name)
     if scanBusy then -- 选定车辆时若还在扫描, 先停掉(connect 本身也会停)
         pcall(nbdash.stop_scan)
         scanBusy = false
+        scanWatchAt = nil
     end
 
     -- 换车作废旧密钥(重新配对); 同一辆车重选则保留
@@ -502,7 +525,13 @@ sys.taskInit(function()
             return -- 忽略非扫描期间(如启动预初始化空扫描)的事件
         end
         addDevice(name, rssi, mac)
-        setStatus(string.format("扫描中 发现%d 保留%d", scanStats.seen, #scanResults))
+        -- 每个广播事件都刷 LVGL 会拖慢 msgbus 消费、挤掉 HTTP 回调消息,
+        -- 状态字最多每 800ms 更新一次; 网页 /scanRes 仍能拿到实时计数
+        local now = mcu.ticks()
+        if now - lastScanStatusAt >= 800 then
+            lastScanStatusAt = now
+            setStatus(string.format("扫描中 发现%d 保留%d", scanStats.seen, #scanResults))
+        end
     end)
 
     nbOn("scan_done", function()
@@ -510,6 +539,7 @@ sys.taskInit(function()
             return -- 忽略预初始化空扫描迟到的 scan_done
         end
         scanBusy = false
+        scanWatchAt = nil
         record(string.format("扫描结束, 发现 %d 台, 保留 %d 台",
             scanStats.seen or 0, #scanResults))
         setStatus(string.format("扫描完成 发现%d 保留%d",
@@ -697,7 +727,8 @@ local function uiRefreshTick()
     local ok, err = pcall(function()
         local now = mcu.ticks()
 
-        -- 延时动作: 连接超时看门狗 / 手机离开 AP 后恢复蓝牙
+        -- 延时动作: 扫描/连接超时看门狗 / 手机离开 AP 后恢复蓝牙
+        scanWatchCheck(now)
         connWatchCheck(now)
         if apResumeAt and now >= apResumeAt then
             apResumeAt = nil

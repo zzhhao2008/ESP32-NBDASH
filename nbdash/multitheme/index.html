@@ -808,8 +808,25 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
     var ctrl = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, timeout);
     return fetch(path, { signal: ctrl.signal, cache: "no-store" })
-      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
       .finally(function () { clearTimeout(timer); });
+  }
+
+  // 设备端 msgbus 队列忙(蓝牙扫描/图片下载)时偶发丢请求, 短超时+重试自愈
+  function apiTry(path, tries, timeout, gap) {
+    tries = Math.max(1, tries || 1);
+    timeout = timeout || 4000;
+    gap = gap || 250;
+    function attempt(i) {
+      return api(path, timeout).catch(function (err) {
+        if (i >= tries) throw err;
+        return sleep(gap).then(function () { return attempt(i + 1); });
+      });
+    }
+    return attempt(1);
   }
 
   var toastTimer = null;
@@ -938,6 +955,17 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
   var pollFastUntil = 0;           // 刚配置/清除后的短时快刷窗口(配对反馈)
   var POLL_FAST_MS = 1000;
   var POLL_IDLE_MS = 10000;        // 未连接车辆: /info 每 10s 同步一次
+  var metaBooted = false;          // 页面初始化时错峰拉取 /themes + /theme(触发图片自动加载)
+
+  // 与首个 /info 错峰, 避免开机瞬间多个并发请求挤占设备 msgbus 导致 /theme 丢失、图片不自动加载
+  function bootMeta() {
+    if (metaBooted) return;
+    metaBooted = true;
+    setTimeout(function () {
+      loadThemes();
+      loadThemeFromDevice();
+    }, 350);
+  }
 
   function schedulePoll(ms) {
     clearTimeout(pollTimer);
@@ -949,6 +977,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
       schedulePoll(POLL_FAST_MS);
       return;
     }
+    bootMeta();
     return api("/info").then(function (j) {
       if (j && j.code === 1) {
         var d = j.data || {};
@@ -969,6 +998,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) {
       pollFastUntil = Date.now() + 3000;
+      bootMeta();
       schedulePoll(50);
     }
   });
@@ -987,6 +1017,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
   function renderList(list, scanned) {
     var ul = $("devList");
     ul.innerHTML = "";
+    list = Array.isArray(list) ? list : [];
     var kept = list.length;
     if (scanned !== undefined && scanned !== null) {
       $("scanCount").textContent = "发现 " + scanned + " 台 · 保留 " + kept + " 台";
@@ -1046,6 +1077,8 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
     scanStatus("开始扫描，约需 15 秒（发现 0 台 · 保留 0 台）");
     renderList([], 0);
     var startAt = Date.now();
+    var deadline = startAt + 34000;
+    var lastScanned = 0, lastKept = 0;
 
     var finish = function (msg, err) {
       scanning = false;
@@ -1055,47 +1088,59 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
       scanStatus(msg, err);
     };
 
-    api("/startScan")
-      .then(function (j) {
-        if (!j || j.code !== 1) return finish((j && j.msg) || "启动失败", true);
-        var deadline = startAt + 26000;
-        var lastScanned = 0, lastKept = 0;
-        function pollRes() {
-          return api("/scanRes")
-            .then(function (r) {
-              if (r && r.code === 1) {
-                var data = r.data || [];
-                lastScanned = r.scanned || 0;
-                lastKept = data.length;
-                renderList(data, lastScanned);
-                if (r.scanning === false) {
-                  if (lastKept > 0) {
-                    return finish("扫描完成：发现 " + lastScanned + " 台，保留 " + lastKept +
-                      " 台，点「选择」绑定车辆");
-                  }
-                  return finish("扫描完成：发现 " + lastScanned + " 台，未保留可用车辆");
-                }
-                scanStatus("扫描中：已发现 " + lastScanned + " 台，保留 " + lastKept +
-                  " 台（已用 " + Math.round((Date.now() - startAt) / 1000) + " 秒）");
+    function pollRes() {
+      return apiTry("/scanRes", 2, 4000, 250)
+        .then(function (r) {
+          if (r && r.code === 1) {
+            var data = Array.isArray(r.data) ? r.data : [];
+            lastScanned = r.scanned || 0;
+            lastKept = data.length;
+            renderList(data, lastScanned);
+            if (r.scanning === false) {
+              if (lastKept > 0) {
+                return finish("扫描完成：发现 " + lastScanned + " 台，保留 " + lastKept +
+                  " 台，点「选择」绑定车辆");
               }
-              if (Date.now() < deadline) return sleep(1000).then(pollRes);
-              return finish("扫描超时：已发现 " + lastScanned + " 台，保留 " + lastKept + " 台", true);
-            })
-            .catch(function () {
-              if (Date.now() < deadline) return sleep(1000).then(pollRes);
-              return finish("获取扫描结果失败", true);
-            });
+              return finish("扫描完成：发现 " + lastScanned + " 台，未保留可用车辆");
+            }
+            scanStatus("扫描中：已发现 " + lastScanned + " 台，保留 " + lastKept +
+              " 台（已用 " + Math.round((Date.now() - startAt) / 1000) + " 秒）");
+          }
+          if (Date.now() < deadline) return sleep(1200).then(pollRes);
+          return finish("扫描超时：已发现 " + lastScanned + " 台，保留 " + lastKept + " 台", true);
+        })
+        .catch(function () {
+          if (Date.now() < deadline) return sleep(1200).then(pollRes);
+          return finish("获取扫描结果失败", true);
+        });
+    }
+
+    // 启动扫描也做短超时重试: BLE/WiFi 射频争用或 msgbus 忙时偶发丢请求
+    apiTry("/startScan", 3, 5000, 300)
+      .then(function (j) {
+        if (!j || j.code !== 1) {
+          var m = (j && j.msg) || "启动失败";
+          if (m.indexOf("扫描进行中") >= 0) return true; // 设备已在扫描, 直接等结果
+          return finish(m, true);
         }
-        return sleep(1000).then(pollRes);
+        return true;
+      })
+      .then(function (ok) {
+        if (!ok) return;
+        // 15s 扫描期间 BLE 与 WiFi AP 争用射频/msgbus, 不高频轮询 /scanRes;
+        // 等扫描窗口结束后再取结果(单次失败会自动重试直到 deadline), 避免挤掉请求
+        var wait = Math.max(0, 15500 - (Date.now() - startAt));
+        scanStatus("扫描中，请等待约 15 秒…");
+        return sleep(wait).then(pollRes);
       })
       .catch(function () { finish("请求失败", true); });
   });
 
   $("btnRefresh").addEventListener("click", function () {
-    api("/scanRes")
+    apiTry("/scanRes", 3, 5000, 250)
       .then(function (j) {
         if (j && j.code === 1) {
-          var data = j.data || [];
+          var data = Array.isArray(j.data) ? j.data : [];
           renderList(data, j.scanned);
           if (data.length) scanStatus("已刷新：保留 " + data.length + " 台");
           else scanStatus("暂无扫描结果");
@@ -1450,12 +1495,13 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
   }
 
   function loadThemeFromDevice() {
-    return api("/theme").then(function (j) {
+    return apiTry("/theme", 3, 4000, 300).then(function (j) {
       if (j && j.code === 1) {
-        if (j.data) setThemeData(j.data);
+        // 用户正在改配色时不覆盖编辑中的值, 但图片信息始终同步(保证自动加载)
+        if (j.data && !themeDirty) setThemeData(j.data);
         if (j.images) updateImgInfo(j.images);
-        themeDirty = false;
-        $("themeMeta").textContent = "已同步设备";
+        if (!themeDirty) themeDirty = false;
+        $("themeMeta").textContent = themeDirty ? "有修改，未保存" : "已同步设备";
       } else {
         $("themeMeta").textContent = (j && j.msg) || "读取失败";
       }
@@ -1463,7 +1509,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
   }
   function refreshThemeTab() {
     loadThemes();
-    if (!themeDirty) loadThemeFromDevice();
+    loadThemeFromDevice();
   }
 
   function postTheme(payload) {
@@ -1518,9 +1564,13 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
     });
   }
 
-  /* 图片预览: 设备端 /img 按 768B 分块返回 base64(单次响应体不能太大, 否则 httpsrv 发不出去),
-     这里逐块顺序拉取并拼成 Blob 再显示; 单块失败自动重试 */
+  /* 图片预览加速:
+     1) 内置车模 /luadb/car.png 直接走 httpsrv 静态文件流式下发("/car.png"),
+        单次请求、由 tcpip 线程分块发送, 不占 Lua/msgbus;
+     2) 自定义图片走 /img 3072B 分块 base64, 网页端 3 路预取流水线按序拼接;
+     3) 单块短超时自动重试, 同一版本不重复下载 */
   var imgLoadGen = { car: 0, bg: 0 };
+  var imgLoadedVer = { car: null, bg: null };
   var imgQueue = Promise.resolve();
 
   function b64ToBytes(b64) {
@@ -1531,8 +1581,10 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
 
   function fetchImgChunk(kind, off, ver, tries) {
     tries = tries || 0;
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, 4500);
     return fetch("/img?type=" + kind + "&off=" + off + "&v=" + encodeURIComponent(ver),
-                 { cache: "no-store" })
+                 { cache: "no-store", signal: ctrl.signal })
       .then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
@@ -1543,48 +1595,85 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
         }
         return j;
       })
+      .finally(function () { clearTimeout(timer); })
       .catch(function (err) {
-        if (tries < 3) {
-          return new Promise(function (res) { setTimeout(res, 200 * (tries + 1)); })
+        if (tries < 4) {
+          return sleep(120 * (tries + 1))
             .then(function () { return fetchImgChunk(kind, off, ver, tries + 1); });
         }
         throw err;
       });
   }
 
+  // 3 路预取流水线: 用响应里的 next 偏移驱动后续块, 重叠网络往返,
+  // 到货按偏移顺序拼接; 兼容设备端任意分块大小
   function loadImgBytes(kind, ver, onProgress) {
-    var parts = [], off = 0, total = null;
-    function next() {
-      return fetchImgChunk(kind, off, ver, 0).then(function (j) {
-        var bytes = j.data ? b64ToBytes(j.data) : new Uint8Array(0);
-        if (typeof j.total === "number") total = j.total;
-        if (bytes.length) parts.push(bytes);
-        off = (typeof j.next === "number") ? j.next : off + bytes.length;
-        if (onProgress && total) {
-          try { onProgress(off, total); } catch (e) { /* ignore */ }
+    var WINDOW = 3;
+    return new Promise(function (resolve, reject) {
+      var total = null, assembleOff = 0, nextOff = 0, chunkSize = null;
+      var inFlight = 0, parts = [], pending = {}, failed = false;
+
+      function finish() {
+        if (failed || total === null || assembleOff < total || inFlight > 0) return;
+        var out = new Uint8Array(assembleOff), at = 0;
+        for (var i = 0; i < parts.length; i++) {
+          out.set(parts[i], at);
+          at += parts[i].length;
         }
-        if (total === null || off >= total) {
-          var out = new Uint8Array(off), at = 0;
-          for (var i = 0; i < parts.length; i++) { out.set(parts[i], at); at += parts[i].length; }
-          return out;
+        resolve(out);
+      }
+      function pump() {
+        if (failed) return;
+        while (inFlight < WINDOW && nextOff !== null &&
+               (total === null || nextOff < total)) {
+          var cur = nextOff;
+          // 已知分块大小后可一次预取多块, 否则等首包返回再展开
+          nextOff = (chunkSize && total !== null) ? cur + chunkSize : null;
+          inFlight++;
+          // 用 IIFE 固定每轮的 cur, 避免 var 在并发回调里被后续循环覆盖
+          (function (cur) {
+            fetchImgChunk(kind, cur, ver, 0).then(function (j) {
+              inFlight--;
+              if (failed) return;
+              if (typeof j.total === "number") total = j.total;
+              if (typeof j.next !== "number" || j.next <= cur ||
+                  (total !== null && j.next > total)) {
+                failed = true;
+                reject(new Error("分块响应异常"));
+                return;
+              }
+              if (chunkSize === null) chunkSize = j.next - cur;
+              if (nextOff === null || nextOff < j.next) nextOff = j.next;
+              if (pending[cur] === undefined) {
+                pending[cur] = j.data ? b64ToBytes(j.data) : new Uint8Array(0);
+              }
+              var b;
+              while ((b = pending[assembleOff]) !== undefined) {
+                delete pending[assembleOff];
+                parts.push(b);
+                assembleOff += b.length;
+              }
+              if (onProgress && total) {
+                try { onProgress(assembleOff, total); } catch (e) { /* ignore */ }
+              }
+              pump();
+              finish();
+            }).catch(function (err) {
+              inFlight--;
+              if (failed) return;
+              failed = true;
+              reject(err);
+            });
+          })(cur);
         }
-        return next();
-      });
-    }
-    return next();
+        finish();
+      }
+      pump();
+    });
   }
 
-  function startImgLoad(kind, info) {
-    var img = $(kind + "CurImg"), none = $(kind + "CurNone");
-    var gen = ++imgLoadGen[kind];
-    if (img._blobUrl) { URL.revokeObjectURL(img._blobUrl); img._blobUrl = null; }
-    img.onload = img.onerror = null;
-    img.hidden = true;
-    img.removeAttribute("src");
-    none.hidden = false;
-    none.textContent = "加载中…";
+  function startImgChunkLoad(kind, ver, gen, img, none) {
     imgLoading++;
-    var ver = String(info.ver || Date.now());
     loadImgBytes(kind, ver, function (done, total) {
       if (gen !== imgLoadGen[kind]) return;
       none.textContent = "加载中… " + Math.min(100, Math.round(done * 100 / total)) + "%";
@@ -1599,6 +1688,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
       };
       img.onerror = function () {
         if (gen !== imgLoadGen[kind]) return;
+        imgLoadedVer[kind] = null; // 允许下次刷新重试
         img.hidden = true;
         none.hidden = false;
         none.textContent = "图片加载失败";
@@ -1606,12 +1696,42 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
       img.src = url;
     }).catch(function () {
       if (gen !== imgLoadGen[kind]) return;
+      imgLoadedVer[kind] = null;
       img.hidden = true;
       none.hidden = false;
       none.textContent = "图片加载失败";
     }).then(function () {
       imgLoading = Math.max(0, imgLoading - 1);
     });
+  }
+
+  function startImgLoad(kind, info) {
+    var img = $(kind + "CurImg"), none = $(kind + "CurNone");
+    var gen = ++imgLoadGen[kind];
+    var ver = String(info.ver || Date.now());
+    if (img._blobUrl) { URL.revokeObjectURL(img._blobUrl); img._blobUrl = null; }
+    img.onload = img.onerror = null;
+    img.hidden = true;
+    img.removeAttribute("src");
+    none.hidden = false;
+    none.textContent = "加载中…";
+
+    if (kind === "car" && !info.custom) {
+      // 内置车模: httpsrv 静态文件直接流式返回(无需 base64/msgbus)
+      img.onload = function () {
+        if (gen !== imgLoadGen[kind]) return;
+        img.hidden = false;
+        none.hidden = true;
+      };
+      img.onerror = function () {
+        if (gen !== imgLoadGen[kind]) return;
+        // 静态文件不可用时回退到 /img 分块接口
+        startImgChunkLoad(kind, ver, gen, img, none);
+      };
+      img.src = "/car.png?v=" + encodeURIComponent(ver);
+    } else {
+      startImgChunkLoad(kind, ver, gen, img, none);
+    }
   }
 
   function updateImgInfo(images) {
@@ -1626,10 +1746,14 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
       rst.disabled = !info.custom;
       var img = $(kind + "CurImg"), none = $(kind + "CurNone");
       if (info.custom || kind === "car") {
-        // 两张图串行下载: 避免并发请求挤占设备单连接/小缓冲
+        var ver = String(info.ver || info.size || 0);
+        if (imgLoadedVer[kind] === ver) return; // 同一版本已加载/加载中, 不重复下载
+        imgLoadedVer[kind] = ver;
+        // 两张自定义图串行: 避免并发请求挤占设备缓冲; 内置车模为单次静态请求
         imgQueue = imgQueue.then(function () { startImgLoad(kind, info); })
           .catch(function () { /* ignore */ });
       } else {
+        imgLoadedVer[kind] = null;
         imgLoadGen[kind]++;
         if (img._blobUrl) { URL.revokeObjectURL(img._blobUrl); img._blobUrl = null; }
         img.onload = img.onerror = null;
@@ -2095,7 +2219,6 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
   });
 
   /* ---------- 初始化个性化页 ---------- */
-  loadThemes();
   buildPvTicks();
   buildThemeUI();
   applyPreview();
@@ -2107,7 +2230,7 @@ if (typeof module !== "undefined" && module.exports) { module.exports = NBCompos
     w: 320, h: 240, opaque: true,
     resetTip: "确定移除自定义背景图片？"
   });
-  loadThemeFromDevice();
+  bootMeta(); // 与首个 /info 错峰拉取主题与图片, 页面打开即自动加载车辆/背景图片
 })();
 </script>
 </body>

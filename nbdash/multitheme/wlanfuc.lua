@@ -148,9 +148,10 @@ local function jsonRes(t)
     return 200, { ["Content-Type"] = "application/json; charset=utf-8" }, json.encode(t)
 end
 
--- 图片预览分块大小(原始字节): 768B → base64 1024 字符, 整包 JSON ~1.1KB,
--- 保证单次 tcp_write 一定能塞进 lwIP 发送缓冲(否则响应体被截断/发送失败)
-local IMG_CHUNK = 768
+-- 图片预览分块大小(原始字节): 3072B → base64 4096 字符, 整包 JSON ~4.2KB,
+-- 加上状态行/响应头共 ~4.3KB, 仍小于 lwIP TCP_SND_BUF(5760B), 单次 tcp_write 可容纳;
+-- 比旧 768B 块请求数减少 4 倍, 大幅加快车辆/背景图片加载
+local IMG_CHUNK = 3072
 local B64_MAP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 -- 二进制串 → base64(按块处理, 不依赖第三方库)
