@@ -29,6 +29,8 @@ ui = {} -- UI内的组件列表
 
 require "tools"
 require "ui" -- screen/buildUI/updateDash/updateDashAdv/dashClear/setSta
+--   require 即建界面并自动播 5s 开机动画(车右入→镜头同速巡航→左出 + 暖黄气流粒子); 动画期间
+--   startConfigScr 自动挂起, 播完补显(无需在此额外调用)
 
 -- 记录扫描结果 (scan 事件上报顺序为 name, rssi, mac)
 local function addDevice(name, rssi, mac)

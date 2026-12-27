@@ -533,8 +533,11 @@ end
 
 ------------------------------------------------------------
 -- 显示首次配置提示页面
+--   开机动画播放期间先挂起(pendingCfg), 动画结束自动补显
 ------------------------------------------------------------
-function startConfigScr()
+local boot = { active = false, pendingCfg = false } -- 开机动画运行态(见文末「开机动画」段)
+
+local function renderConfigScr()
     local scr = parentNode
 
     local img = lvgl.img_create(scr, nil)
@@ -549,6 +552,573 @@ function startConfigScr()
     local qrcode_t = lvgl.qrcode_create(scr, 100, 0xffffff, 0x0)
     lvgl.qrcode_update(qrcode_t, "http://192.168.4.1/")
     lvgl.obj_align(qrcode_t, lvgl.scr_act(), lvgl.ALIGN_CENTER, 80, 20)
+end
+
+function startConfigScr()
+    if boot.active then
+        boot.pendingCfg = true
+        return
+    end
+    renderConfigScr()
+end
+
+------------------------------------------------------------
+-- 开机动画: 车模右侧驶入 → 同速巡航(镜头跟车) → 左侧驶出 + 气流粒子 (5s)
+--   画面全部画在一块 320x240 canvas 上(LVGL 逐行画线, 无外部依赖):
+--     纯黑底 + 暖金渐变气流线·流带·火花(随风强起落) / 微风带(常驻低速) / 浮尘
+--     粒子数量刻意克制(各阶段每帧画线预算接近), 保证车模 25fps 匀速推进不卡顿
+--   车模图(/luadb/car.png)压在 canvas 之上(lvgl img), 结束后整层移除并释放 canvas 缓冲。
+--   中段不是停车: 镜头与车同速跟拍, 屏幕内车位固定, 但车对地仍以 BA_CRUISE_V 行驶,
+--   气流粒子按该速度全程持续吹过; 尾流段对地速度归零, 粒子不新增并淡出。
+------------------------------------------------------------
+local BA_ENABLED = true                                -- 开机动画总开关
+local BA_W, BA_H = 320, 240
+local BA_CAR_SRC = "/luadb/car.png"                    -- 车模(240x200 RGBA, 车头朝左, 可见区 y=20..180)
+local BA_CAR_W, BA_CAR_Y = 240, 20
+local BA_CAR_X_IN, BA_CAR_X_MID, BA_CAR_X_OUT = 324, 40, -248 -- 画外右侧 / 居中 / 画外左侧
+local BA_T_ENTER, BA_T_HOLD, BA_T_EXIT, BA_T_TOTAL = 1500, 3300, 4700, 5000 -- ms
+local BA_TICK_MS = 40                                  -- 25fps: 整屏 canvas 重绘+SPI 刷屏约 30ms, 留出余量不压满总线
+local BA_CF = 4                                        -- LV_IMG_CF_TRUE_COLOR
+local BA_FILL_ROWS = 16                                -- 240 / 16 = 15 次写满画布
+local BA_BG = 0x000000                                -- 纯黑底
+-- 高级暖黄(统一暖金家族, 近亮芯/中暖金/远琥珀的层次):
+local BA_C_GLOW = 0xffe08a                             -- 亮金芯 (火花 / 近层头部)
+local BA_C_GOLD = 0xffc857                             -- 主暖黄 (#ffc857)
+local BA_C_AMBER = 0xf2a93c                            -- 深琥珀 (尾段 / 流带)
+local BA_C_SMOKE = 0xcf9a4a                            -- 远景古金 (远层 / 微风带 / 浮尘)
+local BA_MAX_STREAK = 20                               -- 上限压低: 进入段也不堆粒子, 防主线程超时掉帧
+local BA_SPAWN_RATE = 42                               -- 满风每秒新生粒子数
+local BA_RIBBON_SEG = 4                                -- 弯曲流带折线段数(原 6 段, 减调用)
+local BA_CRUISE_V = 250                                -- 中段巡航对地速度 px/s (镜头跟车, 车在画内静止但空气照常流过)
+local BA_WIND_V = 520                                  -- 风强归一化车速: 对地速度/520 的 0.8 次幂
+local BA_TAU = math.pi * 2
+
+local baPts, baDsc                                     -- 画线点集 / draw_line_dsc_t
+local baNoop = function() end
+
+-- 0xRRGGBB → RGB565 小端两字节(画布底色取样失败时的兜底)
+local function baRgb565Bytes(c)
+    local r = math.floor(c / 65536) % 256
+    local g = math.floor(c / 256) % 256
+    local b = c % 256
+    local v = math.floor(r / 8) * 2048 + math.floor(g / 4) * 32 + math.floor(b / 8)
+    return string.char(v % 256, math.floor(v / 256) % 256)
+end
+
+-- 车辆运动: 返回 x, dy(悬挂回弹), speed(屏幕内相对镜头的速度 px/s), phase(0驶入 1同速巡航 2驶出 3尾流)
+local function baCarAt(t)
+    if t < BA_T_ENTER then
+        -- 驶入: ease-out-quad, 轻快入场 → 平滑减速到位 (初速比 cubic 低 ~33%, 25fps 下步进更细, 同时压低风速/粒子负载)
+        local u = t / BA_T_ENTER
+        local m = 1 - u
+        return BA_CAR_X_IN + (BA_CAR_X_MID - BA_CAR_X_IN) * (1 - m * m), 0,
+            (BA_CAR_X_IN - BA_CAR_X_MID) * 2 * m / (BA_T_ENTER / 1000), 0
+    elseif t < BA_T_HOLD then
+        -- 同速巡航: 镜头与车同速, 屏幕内车位固定(相对速度 0); 对地速度仍是 BA_CRUISE_V,
+        -- 所以气流不停。到位瞬间悬挂下沉回弹(衰减正弦, 幅度 3.4px)。
+        local tau = (t - BA_T_ENTER) / 1000
+        return BA_CAR_X_MID, 3.4 * math.exp(-9 * tau) * math.sin(24 * tau), 0, 1
+    elseif t < BA_T_EXIT then
+        -- 驶出: ease-in-cubic, 缓起步 → 加速冲向左画外
+        local u = (t - BA_T_HOLD) / (BA_T_EXIT - BA_T_HOLD)
+        return BA_CAR_X_MID + (BA_CAR_X_OUT - BA_CAR_X_MID) * u * u * u, 0,
+            (BA_CAR_X_MID - BA_CAR_X_OUT) * 3 * u * u / ((BA_T_EXIT - BA_T_HOLD) / 1000), 2
+    end
+    return BA_CAR_X_OUT, 0, 0, 3
+end
+
+-- 气流线纵向分布: 64% 落在车顶上方/车底下方两条气流带, 其余全屏
+local function baBandY()
+    if math.random() < 0.64 then
+        if math.random() < 0.5 then
+            return 3 + math.random() * 42
+        end
+        return 195 + math.random() * 42
+    end
+    return 2 + math.random() * 236
+end
+
+-- 新生一条风驱动粒子: kind 1 气流线 / 2 流带(弯曲) / 3 火花(短亮划)
+--   w0: 生成时刻的风强, 决定初速与长度(风大则更快更长)
+local function baNewStreak(x0, w0)
+    local r = math.random()
+    local spdK = 0.8 + 0.4 * w0
+    if r < 0.11 then
+        -- 流带: 正弦弯曲的长气流, 贴着车顶/车底掠过
+        local y0
+        if math.random() < 0.5 then
+            y0 = 8 + math.random() * 42
+        else
+            y0 = 186 + math.random() * 40
+        end
+        local bend = 5 + math.random() * 9
+        if math.random() < 0.5 then
+            bend = -bend
+        end
+        return { kind = 2, x = x0, y0 = y0, len = 100 + math.random() * 70,
+            vx = (360 + math.random() * 300) * spdK, alpha = 0.26 + math.random() * 0.18,
+            amp = bend, freq = 0, ph = 0, age = 0, th = 1 }
+    elseif r < 0.31 then
+        -- 火花: 被风卷起的短亮划
+        local layer = (math.random() < 0.5) and 0 or 1
+        local th = (math.random() < 0.35) and 3 or 2
+        return { kind = 3, layer = layer, x = x0, y0 = 4 + math.random() * 232,
+            len = 4 + math.random() * 9, th = th,
+            vx = (((layer == 0) and 600 or 440) + math.random() * 180) * spdK,
+            alpha = 0.6 + math.random() * 0.4, amp = 1 + math.random() * 2.5,
+            freq = 2 + math.random() * 3, ph = math.random() * BA_TAU, age = 0 }
+    end
+    -- 气流线: 近/中/远三层, 速度、线宽、亮度依次递减
+    local lr = math.random()
+    local layer = (lr < 0.32) and 0 or ((lr < 0.72) and 1 or 2)
+    local speedBase, lenBase, th, alpha
+    if layer == 0 then
+        speedBase = 480 + math.random() * 320
+        lenBase = 64 + math.random() * 78
+        th = (math.random() < 0.28) and 3 or 2
+        alpha = 0.62 + math.random() * 0.36
+    elseif layer == 1 then
+        speedBase = 340 + math.random() * 200
+        lenBase = 40 + math.random() * 44
+        th = (math.random() < 0.45) and 2 or 1
+        alpha = 0.44 + math.random() * 0.32
+    else
+        speedBase = 230 + math.random() * 130
+        lenBase = 24 + math.random() * 26
+        th = 1
+        alpha = 0.24 + math.random() * 0.22
+    end
+    return { kind = 1, layer = layer, x = x0, y0 = baBandY(),
+        len = lenBase * (0.6 + 0.4 * w0), th = th,
+        vx = speedBase * spdK, alpha = alpha,
+        amp = 0.5 + math.random() * 1.6, freq = 2.2 + math.random() * 3.2,
+        ph = math.random() * BA_TAU, age = 0 }
+end
+
+-- 常驻微风流带: 低速缓缓飘过, 在粒子密度之上再垫一层「空气在流动」的底噪
+local function baNewWisp(first)
+    local y0
+    if math.random() < 0.5 then
+        y0 = 16 + math.random() * 44
+    else
+        y0 = 180 + math.random() * 44
+    end
+    local bend = 6 + math.random() * 9
+    if math.random() < 0.5 then
+        bend = -bend
+    end
+    local x = -(70 + math.random() * 120)
+    if first then
+        x = -(30 + math.random() * 120)
+    end
+    return { x = x, y0 = y0, len = 96 + math.random() * 70, bend = bend,
+        vx = 40 + math.random() * 36, alpha = 0.14 + math.random() * 0.1,
+        phase = math.random() * BA_TAU, age = 0, wob = 2.4 + math.random() * 3 }
+end
+
+-- 常驻浮尘: 极慢速漂移的细小光点
+local function baNewMotes()
+    local list = {}
+    for i = 1, 11 do
+        list[i] = { x = math.random() * BA_W, y = 8 + math.random() * (BA_H - 16),
+            vx = 12 + math.random() * 22, len = 2.5 + math.random() * 3.5,
+            th = (math.random() < 0.3) and 2 or 1,
+            amp = 1.5 + math.random() * 4, ph = math.random() * BA_TAU,
+            alpha = 0.15 + math.random() * 0.22 }
+    end
+    return list
+end
+
+-- 重置粒子 + 预热(开局首帧就有气流线, 不空场)
+local function baResetParticles()
+    local s = {}
+    for i = 1, 20 do
+        local p = baNewStreak(-30 + math.random() * 300, 1)
+        p.age = 0.12 + math.random() * 0.25
+        s[i] = p
+    end
+    local w = {}
+    for i = 1, 3 do
+        local wp = baNewWisp(true)
+        wp.x = -wp.len * 0.3 + math.random() * 240
+        w[i] = wp
+    end
+    boot.streaks = s
+    boot.wisps = w
+    boot.motes = baNewMotes()
+    boot.spawnAcc = 0
+    boot.wind = 0
+end
+
+------------------------------------------------------------
+-- 画布绘制 (画布 = 车身后的全部背景层)
+------------------------------------------------------------
+-- 取画布底色图案: 让 LVGL 自己把页面底色画进画布, 再读回 2 字节
+-- (不猜 RGB565 字节序, 也不受 LV_IMG_CF 影响)
+local function baProbePattern(buf, cv)
+    local ok, s = pcall(function()
+        buf:clear(0)
+        baDsc.color = lvgl.color_hex(BA_BG)
+        baDsc.width = 1
+        baDsc.opa = 255
+        baPts[1][1], baPts[1][2] = 0, 0
+        baPts[2][1], baPts[2][2] = 3, 0
+        lvgl.canvas_draw_line(cv, baPts, 2, baDsc)
+        return buf:toStr(0, 2)
+    end)
+    if ok and type(s) == "string" and #s == 2 then
+        return s
+    end
+    log.warn("bydble", "开机动画底色取样失败, 按 RGB565 拼底色")
+    return baRgb565Bytes(BA_BG)
+end
+
+local function baClearCanvas()
+    local buf = boot.buf
+    buf:seek(0)
+    for _ = 1, BA_H / BA_FILL_ROWS do
+        buf:write(boot.fillPat)
+    end
+end
+
+-- 画一条带透明度的线 (a: 0..1, col: 0xRRGGBB)
+local function baLine(x1, y1, x2, y2, w, a, col)
+    if a <= 0.008 then
+        return
+    end
+    if a > 1 then
+        a = 1
+    end
+    local wi = math.floor(w + 0.5)
+    if wi < 1 then
+        wi = 1
+    end
+    local op = math.floor(a * 255 + 0.5)
+    if op < 3 then
+        return
+    end
+    local pts = baPts
+    pts[1][1], pts[1][2] = math.floor(x1 + 0.5), math.floor(y1 + 0.5)
+    pts[2][1], pts[2][2] = math.floor(x2 + 0.5), math.floor(y2 + 0.5)
+    baDsc.color = col
+    baDsc.width = wi
+    baDsc.opa = op
+    lvgl.canvas_draw_line(boot.cv, pts, 2, baDsc)
+end
+
+-- 正弦弯曲流带(BA_RIBBON_SEG 段折线逼近, 折点按 sin 曲线偏移)
+local function baDrawRibbon(x, y0, len, bend, wob, a, col)
+    local x0 = x - len
+    local px, py = x0, y0
+    for s = 1, BA_RIBBON_SEG do
+        local u = s / BA_RIBBON_SEG
+        local nx = x0 + len * u
+        local ny = y0 + bend * math.sin(u * math.pi) + wob * math.sin(u * 5)
+        baLine(px, py, nx, ny, 1, a, col)
+        px, py = nx, ny
+    end
+end
+
+local function baDrawWisps(introK, tailK)
+    local ws = boot.wisps
+    for i = 1, #ws do
+        local wp = ws[i]
+        local wob = wp.wob * math.sin(wp.age * 1.3 + wp.phase)
+        local a = wp.alpha * (0.78 + 0.22 * math.sin(wp.age * 1.7 + wp.phase)) * introK * tailK
+        if a > 0.008 then
+            baDrawRibbon(wp.x, wp.y0, wp.len, wp.bend, wob, a, BA_C_AMBER)
+        end
+    end
+end
+
+local function baDrawStreaks(introK, tailK)
+    local list = boot.streaks
+    local wind = boot.wind
+    for i = 1, #list do
+        local p = list[i]
+        local rem = clamp((BA_W + 14 - (p.x - p.len)) / (p.len * 0.9 + 30), 0, 1)
+        local a = p.alpha * rem * rem * introK * tailK
+        if a > 0.012 then
+            if p.kind == 2 then
+                -- 弯曲暖金流带
+                baDrawRibbon(p.x, p.y0, p.len, p.amp, 1.2 * math.sin(p.age * 3 + p.ph), a * 0.92, BA_C_AMBER)
+            elseif p.kind == 3 then
+                -- 亮芯火花
+                local y = p.y0 + p.amp * math.sin(p.age * p.freq + p.ph)
+                local L = p.len * (0.65 + 0.7 * wind)
+                baLine(p.x - L, y, p.x, y, p.th, a, BA_C_GLOW)
+            else
+                local y = p.y0 + p.amp * math.sin(p.age * p.freq + p.ph)
+                local L = p.len * (0.72 + 0.28 * wind)
+                local xh = p.x
+                local xa = p.x - L
+                local xb = p.x - L * 0.52
+                local xc = p.x - L * 0.24
+                if p.layer == 2 then
+                    -- 远景: 古金尾 → 琥珀头 (弱)
+                    baLine(xa, y, xb, y, 1, a * 0.42, BA_C_SMOKE)
+                    baLine(xb, y, xh, y, 1, a, BA_C_AMBER)
+                elseif p.th == 1 then
+                    baLine(xa, y, xb, y, 1, a * 0.42, BA_C_AMBER)
+                    baLine(xb, y, xh, y, 1, a, BA_C_GOLD)
+                else
+                    -- 彗尾三段暖金渐变: 琥珀尾 → 主暖金中段 → 香槟亮芯头
+                    baLine(xa, y, xc, y, p.th - 1, a * 0.22, BA_C_AMBER)
+                    baLine(xc, y, xb, y, p.th - 1, a * 0.55, BA_C_GOLD)
+                    baLine(xb, y, xh, y, p.th, a, BA_C_GLOW)
+                end
+            end
+        end
+    end
+end
+
+local function baDrawMotes(introK, tailK)
+    local list = boot.motes
+    for i = 1, #list do
+        local m = list[i]
+        local a = m.alpha * (0.62 + 0.38 * math.sin(m.ph * 11 + m.x * 0.05)) * introK * tailK
+        local y = m.y + m.amp * math.sin(m.x * 0.045 + m.ph)
+        local col = BA_C_AMBER
+        if i % 3 == 0 then
+            col = BA_C_GLOW
+        elseif i % 3 == 1 then
+            col = BA_C_GOLD
+        end
+        baLine(m.x - m.len, y, m.x, y, m.th, a, col)
+    end
+end
+
+-- 粒子推进(风速来自 boot.wind)
+local function baStepParticles(dt)
+    local wind = boot.wind
+    boot.spawnAcc = boot.spawnAcc + BA_SPAWN_RATE * wind * dt
+    while boot.spawnAcc >= 1 do
+        boot.spawnAcc = boot.spawnAcc - 1
+        local s = boot.streaks
+        if #s < BA_MAX_STREAK then
+            s[#s + 1] = baNewStreak(-(24 + math.random() * 86), wind)
+        end
+    end
+    -- 气流粒子: 越过右缘后回收(倒序 + 表尾置换, 避免 table.remove 搬移)
+    local s = boot.streaks
+    local i = #s
+    while i >= 1 do
+        local p = s[i]
+        p.age = p.age + dt
+        p.x = p.x + p.vx * dt
+        if p.x - p.len > BA_W + 20 then
+            s[i] = s[#s]
+            s[#s] = nil
+        end
+        i = i - 1
+    end
+    -- 微风流带: 缓慢右移, 出画后从左侧重新飘入
+    local ws = boot.wisps
+    for k = 1, #ws do
+        local wp = ws[k]
+        wp.age = wp.age + dt
+        wp.x = wp.x + wp.vx * dt
+        if wp.x - wp.len > BA_W + 24 then
+            local nw = baNewWisp(false)
+            for key, v in pairs(nw) do
+                wp[key] = v
+            end
+        end
+    end
+    -- 浮尘: 越过右缘回卷到左侧, 纵向重新随机
+    local ms = boot.motes
+    for j = 1, #ms do
+        local m = ms[j]
+        m.x = m.x + m.vx * dt
+        if m.x > BA_W + 8 then
+            m.x = -8
+            m.y = 8 + math.random() * (BA_H - 16)
+        end
+    end
+end
+
+-- 创建动画层: 不透明根容器(盖住仪表) + canvas(320x240) + 车模 img
+local function baBuild()
+    local root = lvgl.obj_create(parentNode, nil)
+    lvgl.obj_set_size(root, BA_W, BA_H)
+    lvgl.obj_set_pos(root, 0, 0)
+    lvgl.obj_set_style_local_radius(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_border_width(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_pad_all(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 0)
+    lvgl.obj_set_style_local_bg_color(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, lvgl.color_hex(BA_BG))
+    lvgl.obj_set_style_local_bg_opa(root, lvgl.OBJ_PART_MAIN, lvgl.STATE_DEFAULT, 255)
+    boot.root = root
+
+    local buf = zbuff.create({ BA_W, BA_H, 16 }, 0, zbuff.HEAP_AUTO)
+    if not buf then
+        error("canvas 缓冲申请失败")
+    end
+    boot.buf = buf
+    local cv = lvgl.canvas_create(root, nil)
+    boot.cv = cv -- 先登记再绑缓冲: 若绑缓冲出错, baFinish 也会先摘 canvas 信号回调再删对象
+    lvgl.canvas_set_buffer(cv, buf, BA_W, BA_H, BA_CF)
+    lvgl.obj_set_pos(cv, 0, 0)
+
+    -- draw_line_dsc_t 内存未清零, 所有字段必须显式赋值
+    baPts = { { 0, 0 }, { 0, 0 } }
+    baDsc = lvgl.draw_line_dsc_t()
+    baDsc.dash_width = 0
+    baDsc.dash_gap = 0
+    baDsc.blend_mode = 0
+    baDsc.round_start = 0
+    baDsc.round_end = 0
+    baDsc.raw_end = 0
+    baDsc.width = 1
+    baDsc.opa = 255
+    baDsc.color = BA_C_GOLD
+
+    boot.fillPat = string.rep(baProbePattern(buf, cv), BA_W * BA_FILL_ROWS)
+
+    local car = lvgl.img_create(root, nil)
+    lvgl.img_set_src(car, BA_CAR_SRC)
+    lvgl.obj_set_pos(car, BA_CAR_X_IN, BA_CAR_Y)
+    boot.car = car
+    boot.carX, boot.carY = BA_CAR_X_IN, BA_CAR_Y
+end
+
+-- 结束: 停表 → 卸掉 canvas 的缓冲释放回调 → 删整层 → 释放引用 → 补显挂起的首次配置页
+local function baFinish()
+    if not boot.active then
+        return
+    end
+    boot.active = false
+    if boot.timer then
+        pcall(sys.timerStop, boot.timer)
+        boot.timer = nil
+    end
+    -- 关键: LuatOS 的 canvas_set_buffer 会给 canvas 装上 _canvas_gc, 删对象时会 free 掉
+    -- zbuff 自己的缓冲; 之后 Lua GC 回收 zbuff 会二次 free → 堆损坏/崩溃。
+    -- 删对象前把 canvas 信号回调换成空函数, 让缓冲只由 zbuff 的 GC 释放。
+    if boot.cv and lvgl.obj_set_signal_cb then
+        pcall(lvgl.obj_set_signal_cb, boot.cv, baNoop)
+    end
+    if boot.root and lvgl.obj_del then
+        pcall(lvgl.obj_del, boot.root)
+    end
+    boot.root, boot.cv, boot.buf, boot.car = nil, nil, nil, nil
+    boot.streaks, boot.wisps, boot.motes = nil, nil, nil
+    boot.fillPat = nil
+    baPts, baDsc = nil, nil
+    if boot.pendingCfg then
+        boot.pendingCfg = false
+        startConfigScr()
+    end
+end
+
+-- 单帧: 求车辆位置/风强 → 推进粒子 → 重绘画布 → 移动车模
+local function baFrame()
+    local now = mcu.ticks()
+    local t = now - boot.t0
+    if t < 0 then
+        t = 0
+    end
+    if t >= BA_T_TOTAL then
+        baFinish()
+        return
+    end
+    local dt = (now - boot.last) / 1000
+    boot.last = now
+    if dt < 0 then
+        dt = 0
+    elseif dt > 0.06 then
+        dt = 0.06
+    end
+
+    local carX, carDy, speed, phase = baCarAt(t)
+    -- 风强 = 对地车速归一(低速段略抬) → 10/s 一阶平滑, 起风/收风有惯性。
+    -- 对地速度 = 屏幕相对速度 + 镜头速度:
+    --   驶入: 镜头从静止平滑加速追上车 (smoothstep 0→BA_CRUISE_V), 到位时与车同速;
+    --   中段: 镜头与车同速, 屏幕相对速度 0, 对地 = BA_CRUISE_V → 风强恒在巡航档, 气流不停;
+    --   驶出: 镜头保持巡航, 车加速逃离 → 对地速度一路增强; 尾流段归零淡出。
+    local groundV = speed
+    if phase == 0 then
+        local u = t / BA_T_ENTER
+        local camK = u * u * (3 - 2 * u)
+        groundV = speed + BA_CRUISE_V * camK
+    elseif phase == 1 or phase == 2 then
+        groundV = speed + BA_CRUISE_V
+    else
+        groundV = 0
+    end
+    local target = clamp(groundV / BA_WIND_V, 0, 1) ^ 0.8
+    boot.wind = boot.wind + (target - boot.wind) * (1 - math.exp(-dt * 10))
+
+    baStepParticles(dt)
+
+    -- 车模: 取整到像素, 到位时带悬挂回弹 dy
+    if boot.car then
+        local cx = math.floor(carX + 0.5)
+        local cy = math.floor(BA_CAR_Y + carDy + 0.5)
+        if cx ~= boot.carX or cy ~= boot.carY then
+            lvgl.obj_set_pos(boot.car, cx, cy)
+            boot.carX, boot.carY = cx, cy
+        end
+    end
+
+    local introK = clamp(t / 150, 0, 1) -- 前 150ms 渐显
+    local tk = clamp((BA_T_TOTAL - t) / (BA_T_TOTAL - BA_T_EXIT), 0, 1)
+    local tailK = tk * tk * (3 - 2 * tk) -- 末 200ms smoothstep 淡出
+
+    -- 每帧整屏重绘(中段气流持续流动, 不能隔帧)
+    baClearCanvas()
+    baDrawWisps(introK, tailK)
+    baDrawStreaks(introK, tailK)
+    baDrawMotes(introK, tailK)
+end
+
+local function baTick()
+    if not boot.active then
+        return
+    end
+    local ok, err = pcall(baFrame)
+    if not ok then
+        log.warn("bydble", "开机动画异常, 提前结束: " .. tostring(err))
+        baFinish()
+    end
+end
+
+local function baStart()
+    if boot.active or not BA_ENABLED then
+        return
+    end
+    local can = lvgl and lvgl.canvas_create and lvgl.canvas_set_buffer and lvgl.canvas_draw_line
+        and lvgl.draw_line_dsc_t and lvgl.obj_set_signal_cb and zbuff and zbuff.create
+    if not can then
+        log.warn("bydble", "固件缺 canvas/zbuff, 跳过开机动画")
+        if boot.pendingCfg then
+            boot.pendingCfg = false
+            startConfigScr()
+        end
+        return
+    end
+    boot.active = true
+    pcall(math.randomseed, (mcu.ticks() or 0) % 2147483647)
+    local ok, err = pcall(baBuild)
+    if not ok or boot.root == nil or boot.cv == nil or boot.car == nil then
+        log.warn("bydble", "开机动画初始化失败, 跳过: " .. tostring(err))
+        baFinish()
+        return
+    end
+    baResetParticles()
+    boot.t0 = mcu.ticks()
+    boot.last = boot.t0
+    local okT, tid = pcall(sys.timerLoopStart, baTick, BA_TICK_MS)
+    if not okT then
+        log.warn("bydble", "开机动画定时器启动失败: " .. tostring(tid))
+        baFinish()
+        return
+    end
+    boot.timer = tid
+    local ok2, err2 = pcall(baFrame) -- 立即出首帧, 不等第一个定时周期
+    if not ok2 then
+        log.warn("bydble", "开机动画首帧异常: " .. tostring(err2))
+        baFinish()
+    end
 end
 
 ------------------------------------------------------------
@@ -748,5 +1318,9 @@ end
 
 ------------------------------------------------------------
 -- 创建界面(本文件被 require 时立即执行, ui 表由 main.lua 预先建好)
+--   随后播 5s 开机动画(自右驶入 → 镜头同速巡航 → 向左驶出 + 暖黄气流粒子), 播完自动移除动画层
 ------------------------------------------------------------
 buildUI()
+if BA_ENABLED then
+    baStart()
+end

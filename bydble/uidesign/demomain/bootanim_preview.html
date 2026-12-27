@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BYD 电池仪表盘 · 开机动画预览 (320×240, 5s)</title>
+<style>
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: #05080b; color: #9fb0bd;
+    font-family: system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 18px; box-sizing: border-box; min-height: 100vh;
+  }
+  body.still { background: #000; padding: 0; gap: 0; display: block; }
+  body.still .stage { width: 320px; height: 240px; border-radius: 0; box-shadow: none; }
+  body.still #cv { width: 320px; height: 240px; }
+  body.still .bar, body.still .tip, body.still .hud { display: none; }
+  .stage {
+    position: relative; width: 640px; height: 480px; border-radius: 14px; overflow: hidden;
+    box-shadow: 0 18px 60px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.06); background: #000;
+  }
+  #cv { width: 640px; height: 480px; display: block; image-rendering: pixelated; }
+  .hud {
+    position: absolute; left: 10px; bottom: 8px; right: 10px; display: flex;
+    justify-content: space-between; font-size: 11px; color: #6f8290; pointer-events: none;
+    text-shadow: 0 1px 2px #000; letter-spacing: .02em;
+  }
+  .hud b { color: #9fe8d4; font-weight: 500; }
+  .bar { width: 640px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .bar button {
+    background: #121a22; color: #a9bcc9; border: 1px solid #22303c; border-radius: 8px;
+    padding: 6px 12px; font-size: 12px; cursor: pointer; font-family: inherit;
+  }
+  .bar button:hover { background: #1a2630; color: #e8f1f6; }
+  .bar input[type=range] { flex: 1; accent-color: #00c896; min-width: 180px; }
+  .bar .clock { width: 78px; text-align: right; font-variant-numeric: tabular-nums; color: #8fe9d2; font-size: 12px; }
+  .tip { width: 640px; font-size: 12px; color: #5d7080; line-height: 1.7; }
+  .tip code { color: #8fe9d2; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <canvas id="cv" width="320" height="240"></canvas>
+  <div class="hud"><span id="phase">—</span><span id="clock">0.00s</span></div>
+</div>
+<div class="bar">
+  <button id="btnPlay" type="button">重播</button>
+  <button id="btnPause" type="button">暂停</button>
+  <input id="seek" type="range" min="0" max="5000" step="10" value="0">
+  <span class="clock" id="clock2">0.00s</span>
+</div>
+<div class="tip">
+  这是 <code>bydble/uidesign/ui.lua</code> 开机动画的浏览器等比预览（320×240，2 倍放大），与固件段使用同一套时间轴与粒子参数：
+  <b>0–1.50s</b> 车自右侧驶入（缓停 + 悬挂下沉回弹）→ <b>1.50–3.30s</b> 镜头与车同速跟拍（画内车位固定，气流持续吹过）→
+  <b>3.30–4.70s</b> 加速向左驶出 → <b>4.70–5.00s</b> 尾流淡出。纯黑底上的高级暖金气流线 / 流带 / 火花（琥珀尾→暖金中段→香槟亮芯）随对地车速起落，全程模拟行驶时掠过的气流。
+  调试：<code>?t=2400</code> 定格到该毫秒（配合 <code>&amp;still=1</code> 只出 320×240 画面）。
+</div>
+<script>
+(function () {
+  'use strict';
+
+  /* ===== 常量（与 ui.lua 开机动画段一致） ===== */
+  var W = 320, H = 240;
+  var CAR_W = 240, CAR_H = 200, CAR_Y = 20;
+  var CAR_X_IN = 324, CAR_X_MID = 40, CAR_X_OUT = -248;
+  var T_ENTER = 1500, T_HOLD = 3300, T_EXIT = 4700, T_TOTAL = 5000;
+  var CRUISE_V = 250;   // 中段同速巡航对地速度 px/s（镜头跟车）
+  var WIND_V = 520;     // 风强归一车速
+  var TAU = Math.PI * 2;
+
+  var BG = '#000000'; // 纯黑底
+  // 高级暖黄(统一暖金家族, 近亮芯 / 中暖金 / 远琥珀)
+  var C_GLOW = '#ffe08a', C_GOLD = '#ffc857', C_AMBER = '#f2a93c', C_SMOKE = '#cf9a4a';
+
+  /* ===== 可复现随机数（mulberry32，预览专用；固件用 math.random） ===== */
+  function makeRng(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  var rnd = makeRng(20261227);
+
+  function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function easeOutQuad(u) { var m = 1 - u; return 1 - m * m; }
+  function easeInCubic(u) { return u * u * u; }
+
+  /* ===== 车辆运动：返回 x, dy, speed(px/s, 屏幕内相对镜头), phase(0驶入 1同速巡航 2驶出 3尾流) ===== */
+  function carAt(t) {
+    if (t < T_ENTER) {
+      var u = t / T_ENTER;
+      var m = 1 - u;
+      return {
+        x: lerp(CAR_X_IN, CAR_X_MID, easeOutQuad(u)),
+        dy: 0,
+        speed: (CAR_X_IN - CAR_X_MID) * 2 * m / (T_ENTER / 1000),
+        phase: 0
+      };
+    }
+    if (t < T_HOLD) {
+      // 同速巡航：镜头与车同速，屏幕内相对速度 0，但对地速度 = CRUISE_V（气流不停）
+      var tau = (t - T_ENTER) / 1000;
+      return {
+        x: CAR_X_MID,
+        dy: 3.4 * Math.exp(-9 * tau) * Math.sin(24 * tau),
+        speed: 0,
+        phase: 1
+      };
+    }
+    if (t < T_EXIT) {
+      var v = (t - T_HOLD) / (T_EXIT - T_HOLD);
+      return {
+        x: lerp(CAR_X_MID, CAR_X_OUT, easeInCubic(v)),
+        dy: 0,
+        speed: (CAR_X_MID - CAR_X_OUT) * 3 * v * v / ((T_EXIT - T_HOLD) / 1000),
+        phase: 2
+      };
+    }
+    return { x: CAR_X_OUT, dy: 0, speed: 0, phase: 3 };
+  }
+
+  /* ===== 粒子状态 ===== */
+  var MAX_STREAK = 20;
+  var SPAWN_RATE = 42;
+  var RIBBON_SEG = 4;
+  var streaks = [];   // kind 1 气流线 / 2 流带 / 3 火花，均由风强驱动
+  var wisps = [];     // 常驻微风流带（低速，叠在气流线上的一层底噪）
+  var motes = [];     // 常驻浮尘
+  var spawnAcc = 0;
+  var wind = 0;       // 0..1 平滑后的风强
+
+  function bandY() {
+    // 64% 落在车顶上方 / 车底下方两条气流带，其余全屏
+    if (rnd() < 0.64) {
+      return rnd() < 0.5 ? 3 + rnd() * 42 : 195 + rnd() * 42;
+    }
+    return 2 + rnd() * 236;
+  }
+
+  function newStreak(x0, w0) {
+    var r = rnd();
+    var kind = 1;
+    if (r < 0.11) kind = 2; else if (r < 0.31) kind = 3;
+    if (kind === 2) {
+      var by = rnd() < 0.5 ? 8 + rnd() * 42 : 186 + rnd() * 40;
+      var bend = (rnd() < 0.5 ? -1 : 1) * (5 + rnd() * 9);
+      return {
+        kind: 2, x: x0, y0: by, len: 100 + rnd() * 70, th: 1,
+        vx: (360 + rnd() * 300) * (0.8 + 0.4 * w0),
+        alpha: 0.26 + rnd() * 0.18,
+        amp: bend, freq: 0, ph: 0, age: 0
+      };
+    }
+    var lr = rnd();
+    var layer = lr < 0.32 ? 0 : (lr < 0.72 ? 1 : 2);
+    var speedBase, lenBase, th, alpha;
+    if (kind === 3) {
+      layer = lr < 0.5 ? 0 : 1;
+      speedBase = (layer === 0 ? 600 : 440) + rnd() * 180;
+      th = rnd() < 0.35 ? 3 : 2;
+      alpha = 0.6 + rnd() * 0.4;
+      return {
+        kind: 3, layer: layer, x: x0, y0: 4 + rnd() * 232, len: 4 + rnd() * 9, th: th,
+        vx: speedBase * (0.8 + 0.4 * w0),
+        alpha: alpha,
+        amp: 1 + rnd() * 2.5, freq: 2 + rnd() * 3, ph: rnd() * TAU, age: 0
+      };
+    }
+    if (layer === 0) {
+      speedBase = 480 + rnd() * 320; lenBase = 64 + rnd() * 78;
+      th = rnd() < 0.28 ? 3 : 2;
+      alpha = 0.62 + rnd() * 0.36;
+    } else if (layer === 1) {
+      speedBase = 340 + rnd() * 200; lenBase = 40 + rnd() * 44;
+      th = rnd() < 0.45 ? 2 : 1;
+      alpha = 0.44 + rnd() * 0.32;
+    } else {
+      speedBase = 230 + rnd() * 130; lenBase = 24 + rnd() * 26; th = 1;
+      alpha = 0.24 + rnd() * 0.22;
+    }
+    return {
+      kind: 1, layer: layer, x: x0, y0: bandY(),
+      len: lenBase * (0.6 + 0.4 * w0), th: th,
+      vx: speedBase * (0.8 + 0.4 * w0),
+      alpha: alpha,
+      amp: 0.5 + rnd() * 1.6, freq: 2.2 + rnd() * 3.2, ph: rnd() * TAU, age: 0
+    };
+  }
+
+  function newWisp(first) {
+    return {
+      x: first ? -(30 + rnd() * 120) : -(70 + rnd() * 120),
+      y0: rnd() < 0.5 ? 16 + rnd() * 44 : 180 + rnd() * 44,
+      len: 96 + rnd() * 70, bend: (rnd() < 0.5 ? -1 : 1) * (6 + rnd() * 9),
+      vx: 40 + rnd() * 36, alpha: 0.14 + rnd() * 0.1,
+      phase: rnd() * TAU, age: 0, wob: 2.4 + rnd() * 3
+    };
+  }
+
+  function initMotes() {
+    motes = [];
+    for (var i = 0; i < 11; i++) {
+      motes.push({
+        x: rnd() * W, y: 8 + rnd() * (H - 16),
+        vx: 12 + rnd() * 22,
+        len: 2.5 + rnd() * 3.5, th: rnd() < 0.3 ? 2 : 1,
+        amp: 1.5 + rnd() * 4, freq: 0.8 + rnd() * 1.6, ph: rnd() * TAU,
+        alpha: 0.15 + rnd() * 0.22, pulse: 0.7 + rnd() * 1.3
+      });
+    }
+  }
+
+  function reset() {
+    rnd = makeRng(20261227);
+    streaks = []; wisps = []; spawnAcc = 0; wind = 0;
+    initMotes();
+    for (var w = 0; w < 3; w++) {
+      var wp = newWisp(true);
+      wp.x = -wp.len * 0.3 + rnd() * 240; // 开局就分布在画面中
+      wisps.push(wp);
+    }
+    // 预热：开局屏幕已有气流线，避免首帧空场
+    for (var i = 0; i < 20; i++) {
+      var s = newStreak(-30 + rnd() * 300, 1);
+      s.age = 0.12 + rnd() * 0.25;
+      streaks.push(s);
+    }
+  }
+
+  /* ===== 单帧推进 ===== */
+  function step(dt, t) {
+    var car = carAt(t);
+    // 风强按「对地车速」= 屏幕相对速度 + 镜头速度：
+    //   驶入: 镜头从静止 smoothstep 加速追上车（到位时同速）；
+    //   中段: 镜头与车同速，屏幕相对速度 0，但对地 = 巡航速度 → 气流维持不回落；
+    //   驶出: 镜头保持巡航，车加速逃离 → 对地速度一路增强；尾流段归零淡出。
+    var ground = car.speed;
+    if (car.phase === 0) {
+      var u = clamp01(t / T_ENTER);
+      ground += CRUISE_V * u * u * (3 - 2 * u);
+    } else if (car.phase === 1 || car.phase === 2) ground += CRUISE_V;
+    else ground = 0;
+    var target = Math.pow(clamp01(ground / WIND_V), 0.8);
+    wind += (target - wind) * (1 - Math.exp(-dt * 10));
+
+    spawnAcc += SPAWN_RATE * wind * dt;
+    while (spawnAcc >= 1) {
+      spawnAcc -= 1;
+      if (streaks.length < MAX_STREAK) {
+        streaks.push(newStreak(-(24 + rnd() * 86), wind));
+      }
+    }
+    for (var i = streaks.length - 1; i >= 0; i--) {
+      var p = streaks[i];
+      p.age += dt;
+      p.x += p.vx * dt;
+      if (p.x - p.len > W + 20) streaks.splice(i, 1);
+    }
+    for (var k = 0; k < wisps.length; k++) {
+      var wp = wisps[k];
+      wp.age += dt;
+      wp.x += wp.vx * dt;
+      if (wp.x - wp.len > W + 24) {
+        var nw = newWisp(false);
+        for (var key in nw) wp[key] = nw[key];
+      }
+    }
+    for (var j = 0; j < motes.length; j++) {
+      var m = motes[j];
+      m.x += m.vx * dt;
+      if (m.x > W + 8) {
+        m.x = -8;
+        m.y = 8 + rnd() * (H - 16);
+      }
+    }
+  }
+
+  /* ===== 绘制 ===== */
+  var cv, ctx, carImg, carReady = false;
+
+  function lineD(x1, y1, x2, y2, w, alpha, col) {
+    if (alpha <= 0.006) return;
+    if (alpha > 1) alpha = 1;
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1, Math.round(w));
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.moveTo(x1 + 0.5, y1 + 0.5);
+    ctx.lineTo(x2 + 0.5, y2 + 0.5);
+    ctx.stroke();
+  }
+
+  function drawRibbon(x, y0, len, bend, wob, alpha, col) {
+    var x0 = x - len;
+    var py = y0 + wob;
+    for (var s = 1; s <= RIBBON_SEG; s++) {
+      var u = s / RIBBON_SEG;
+      var nx = x0 + len * u;
+      var ny = y0 + bend * Math.sin(u * Math.PI) + wob * Math.sin(u * 5);
+      lineD(x0 + len * (u - 1 / RIBBON_SEG), py, nx, ny, 1, alpha, col);
+      py = ny;
+    }
+  }
+
+  function drawWisps(introK, tailK) {
+    for (var k = 0; k < wisps.length; k++) {
+      var wp = wisps[k];
+      var wob = wp.wob * Math.sin(wp.age * 1.3 + wp.phase);
+      var a = wp.alpha * (0.78 + 0.22 * Math.sin(wp.age * 1.7 + wp.phase)) * introK * tailK;
+      drawRibbon(wp.x, wp.y0, wp.len, wp.bend, wob, a, C_AMBER);
+    }
+  }
+
+  function drawStreaks(introK, tailK) {
+    for (var i = 0; i < streaks.length; i++) {
+      var p = streaks[i];
+      var rem = clamp01((W + 14 - (p.x - p.len)) / (p.len * 0.9 + 30));
+      var a = p.alpha * rem * rem * introK * tailK;
+      if (a < 0.012) continue;
+      if (p.kind === 2) {
+        // 弯曲暖金流带
+        var wob = 1.2 * Math.sin(p.age * 3 + p.ph);
+        drawRibbon(p.x, p.y0, p.len, p.amp, wob, a * 0.92, C_AMBER);
+      } else if (p.kind === 3) {
+        // 亮芯火花
+        var y3 = p.y0 + p.amp * Math.sin(p.age * p.freq + p.ph);
+        var L3 = p.len * (0.65 + 0.7 * wind);
+        lineD(p.x - L3, y3, p.x, y3, p.th, a, C_GLOW);
+      } else {
+        var y = p.y0 + p.amp * Math.sin(p.age * p.freq + p.ph);
+        var L = p.len * (0.72 + 0.28 * wind);
+        var xh = p.x, xa = p.x - L, xb = p.x - L * 0.52, xc = p.x - L * 0.24;
+        var w = Math.max(1, Math.round(p.th));
+        if (p.layer === 2) {
+          // 远景: 古金尾 → 琥珀头 (弱)
+          lineD(xa, y, xb, y, 1, a * 0.42, C_SMOKE);
+          lineD(xb, y, xh, y, 1, a, C_AMBER);
+        } else if (w === 1) {
+          lineD(xa, y, xb, y, 1, a * 0.42, C_AMBER);
+          lineD(xb, y, xh, y, 1, a, C_GOLD);
+        } else {
+          // 彗尾三段暖金渐变：琥珀尾 → 主暖金中段 → 香槟亮芯头
+          lineD(xa, y, xc, y, w - 1, a * 0.22, C_AMBER);
+          lineD(xc, y, xb, y, w - 1, a * 0.55, C_GOLD);
+          lineD(xb, y, xh, y, w, a, C_GLOW);
+        }
+      }
+    }
+  }
+
+  function drawMotes(introK, tailK) {
+    for (var i = 0; i < motes.length; i++) {
+      var m = motes[i];
+      var a = m.alpha * (0.62 + 0.38 * Math.sin(m.ph * 11 + m.x * 0.05)) * introK * tailK;
+      var y = m.y + m.amp * Math.sin(m.x * 0.045 + m.ph);
+      var col = (i % 3 === 0) ? C_GLOW : (i % 3 === 1 ? C_GOLD : C_AMBER);
+      lineD(m.x - m.len, y, m.x, y, m.th, a, col);
+    }
+  }
+
+  function draw(t) {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, W, H);
+
+    var introK = clamp01(t / 150);
+    var tk = clamp01((T_TOTAL - t) / (T_TOTAL - T_EXIT));
+    var tailK = tk * tk * (3 - 2 * tk); // smoothstep
+
+    var car = carAt(t);
+    drawWisps(introK, tailK);
+    drawStreaks(introK, tailK);
+    drawMotes(introK, tailK);
+
+    if (carReady && car.x > -CAR_W && car.x < W) {
+      ctx.globalAlpha = 1;
+      ctx.drawImage(carImg, Math.round(car.x), Math.round(CAR_Y + car.dy));
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ===== 驱动 / UI ===== */
+  var playing = true, loop = true, tNow = 0, simLast = 0, endHold = 0;
+  var params = new URLSearchParams(location.search);
+  var stillT = params.get('t');
+  var names = ['驶入', '同速巡航', '驶出', '尾流淡出'];
+
+  function simTo(t) {
+    var simT = 0, dt = 1 / 120;
+    while (simT + dt * 1000 <= t + 1e-6) {
+      step(dt, simT + dt * 1000);
+      simT += dt * 1000;
+    }
+    draw(t);
+    tNow = t;
+  }
+
+  function restart() {
+    reset();
+    tNow = 0; simLast = 0; endHold = 0;
+    draw(0);
+  }
+
+  function syncUI() {
+    var ph = document.getElementById('phase'), c1 = document.getElementById('clock'), c2 = document.getElementById('clock2');
+    var idx = tNow < T_ENTER ? 0 : (tNow < T_HOLD ? 1 : (tNow < T_EXIT ? 2 : 3));
+    if (ph) ph.textContent = names[idx];
+    if (c1) c1.textContent = (tNow / 1000).toFixed(2) + 's';
+    if (c2) c2.textContent = (tNow / 1000).toFixed(2) + 's';
+    var seek = document.getElementById('seek');
+    if (seek && document.activeElement !== seek) seek.value = String(Math.round(tNow / 10) * 10);
+  }
+
+  function frame(now) {
+    if (!simLast) simLast = now;
+    var dt = Math.min(0.05, (now - simLast) / 1000);
+    simLast = now;
+    if (playing) {
+      tNow += dt * 1000;
+      if (tNow >= T_TOTAL) {
+        tNow = T_TOTAL;
+        if (loop) {
+          endHold += dt;
+          if (endHold > 1.0) { restart(); }
+        } else {
+          playing = false;
+          document.getElementById('btnPause').textContent = '继续';
+        }
+      }
+      step(dt, tNow);
+      draw(tNow);
+      syncUI();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function addStillHook() {
+    document.body.classList.add('still');
+    simTo(Math.max(0, Math.min(T_TOTAL, parseFloat(stillT) || 0)));
+    document.title = 'still t=' + stillT;
+    window.__previewReady = true;
+  }
+
+  function boot() {
+    cv = document.getElementById('cv');
+    ctx = cv.getContext('2d');
+    carImg = new Image();
+    carImg.onload = function () {
+      carReady = true;
+      if (stillT !== null) addStillHook();
+      else window.__previewReady = true;
+    };
+    carImg.onerror = function () {
+      if (stillT !== null) addStillHook();
+      else window.__previewReady = true;
+    };
+    carImg.src = '../car.png';
+
+    if (stillT !== null) { reset(); syncUI(); return; }
+
+    reset();
+    draw(0);
+    syncUI();
+
+    document.getElementById('btnPlay').onclick = function () {
+      restart(); playing = true;
+      document.getElementById('btnPause').textContent = '暂停';
+    };
+    document.getElementById('btnPause').onclick = function () {
+      playing = !playing;
+      document.getElementById('btnPause').textContent = playing ? '暂停' : '继续';
+      if (playing) { simLast = 0; document.getElementById('seek').blur(); }
+    };
+    document.getElementById('seek').oninput = function () {
+      playing = false;
+      document.getElementById('btnPause').textContent = '继续';
+      reset();
+      var tt = parseFloat(this.value);
+      if (tt <= 0.01) { draw(0); tNow = 0; } else simTo(tt);
+      syncUI();
+    };
+    requestAnimationFrame(frame);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
+</script>
+</body>
+</html>
