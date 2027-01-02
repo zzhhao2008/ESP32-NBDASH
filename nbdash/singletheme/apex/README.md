@@ -65,7 +65,7 @@
 | `dashClear(msg[, color])` | 断链/超时清空读数、保留骨架并显示提示 |
 | `uiTick(dt)` | 约 30ms 一帧：缓动、告警闪烁、重区域按节拍刷新 |
 | `uiImageInfo/Path/Save/Reset` | 自定义车辆/背景图片（PNG，根目录持久化） |
-| `uiThemeGet/Apply/Reset` | 配色读取/应用/恢复（同时刷新常驻实例与预览实例） |
+| `uiThemeGet/Apply/Reset` | 配色读取/应用/恢复（立即刷新当前实例，演示预览期间同样生效） |
 | `uiPreviewStart(sec)` / `uiPreviewStop()` / `uiPreviewStatus()` / `uiPreviewActive()` | 一键预览（`sec` 默认 34，限制 5..120） |
 
 ### 一键预览 HTTP 接口（`wlanfuc.lua`）
@@ -125,15 +125,23 @@
    所有控件坚持「变化才调 LVGL」：车速整数不变不 `set_text/align`、文本不变不 setColor、
    电池 8 段只刷新颜色变化的那几段（旧版每次重设全部 8 段）、同值 `setSta/setCfgSta` 直接返回、
    `refreshCfg` 在 SSID/口令未变时不重建二维码；功率条可见性切换时才调 `obj_set_hidden`。
-8. **预览不叠加绘制 + 无补间模板**
-   预览开始时隐藏常驻实例根容器（`inst.root`），预览期间只绘制预览树；否则两层全屏控件叠在一起，
-   每次预览刷新都会连带重绘底下整套控件。预览实例不创建 `lv_anim` 补间模板（`mkSlider/mkTween` 返回 noop），
-   场景直接落位；结束后恢复根容器并回放页面/状态/遥测。
-9. **入场动画去掉全屏透明度级联**
-   旧版 `contSlide` 同时动画全屏容器位置 + `opa_scale`（整屏 alpha 混合）；现只做 16px→0 位移。
-10. **去掉每帧闭包与冗余工作**
-    `main.lua`、`previews/main.lua`、`wlanfuc.lua` 启动循环的刷新体独立成命名函数，`pcall(fn)` 不再每帧新建闭包；
-    `main.lua` 遥测 `json.encode` 日志 3s→15s 一次；`S.dashInfo` 直接保存快照引用，不再每 150ms 拷贝表。
+8. **一键预览改为「同一实例演示模式」，不再建第二棵树**
+   旧版预览会再创建一个完整实例（约 66 个 LVGL 对象 + 第二块 182×182×2 的 66KB `zbuff`）并隐藏常驻根容器，结束后再销毁；
+   现复用常驻实例：进入预览时瞬时复位（取消在途补间/场景任务、清运行期缓存、置 `instant` 跳过入场滑动），由 `thm_demo`
+   驱动同一套控件；预览期间实时遥测只写入 `S` 缓存、不落控件树；结束/停止时按 `S` 回放页面/状态/遥测（`snapValues`
+   直接落到目标值，不扫表）。预览期间对象数/画布数不变，无第二块 zbuff、无销毁与双重释放风险；
+   `thm_demo.lua` 改为首次预览时才 `require`（离线演示入口 `previews/main.lua` 自行 require）。
+9. **去掉额外全屏根容器**
+   仪表盘顶层 `cont` 与配置页 `cfg` 直接挂 `scr_act`（各自不透明底色，`applyColors` 同步屏幕底色），
+   不再多包一层 320×240 root 容器；少一个全屏对象与一层绘制。预览/恢复现场通过同一实例的复位与回放完成。
+10. **入场动画去掉全屏透明度级联**
+    旧版 `contSlide` 同时动画全屏容器位置 + `opa_scale`（整屏 alpha 混合）；现只做 16px→0 位移。
+11. **热路径去重复 pcall / 看门狗降频 / 日志收口**
+    `main.lua` 刷新循环已有 `pcall(refreshTickOnce)`，`uiTick`、`updateDash`、`dashClear`、`dashVisible` 等每帧/每 150ms
+    路径不再二次 `pcall`；`setSta/setCfgSta/refreshCfg/configShow/dashShow` 等可能来自 HTTP 回调的入口仍保留错误隔离 `pcall`。
+    扫描 18s / 连接 20s / 离开 AP 1.5s 恢复的看门狗由每 30ms 检查降为每 8 帧（约 240ms）检查；遥测 `json.encode`
+    串口日志 3s→15s→60s 一次；`S.dashInfo` 直接保存快照引用，不再每 150ms 拷贝表。顺带修复 `setSta` 漏写实例前向 `local`
+    声明、实例方法覆盖全局 `setSta`（导致 `S.staTxt` 不更新、预览结束后状态栏被清空）的隐藏问题。
 
 ### 干跑对比（同一 LVGL 桩、同一脚本场景，统计 Lua 侧调用次数）
 
@@ -162,19 +170,22 @@ python previews/_dryrun.py          # 需要 python3 + pip install lupa
 ```
 
 覆盖：A 启动/全局接口/配置页缓存/控件拓扑（5 arc 含 1 个 22px 辉光弧、8×8 心跳点）·
-B 数据/锁车解锁/电量 100%/低电/离线恢复 · C 一键预览 34s 全时间轴 + 节拍与画线预算 + 停止/最短 5s/配置页恢复/常驻根容器隐藏恢复 ·
+B 数据/锁车解锁/电量 100%/低电/离线恢复 · C 一键预览（同实例演示：对象数/画布数不变、实时遥测仅缓存且结束后恢复、
+34s 全时间轴 + 节拍与画线预算、停止/最短 5s、配置页与锁车页发起预览/恢复、预览中断链恢复离线仪表）·
 D 配色/自定义图片/背景图模式（背景图下画布零重绘）· E `previews/main.lua` 离线演示 2 轮 ·
-F wlanfuc 单主题路由（`/preview` 起停、`/info` 无 `theme`、旧主题接口已移除）· G 性能不变量（怠速零画布/零弧值、节拍/预算、
+F wlanfuc 单主题路由（`/preview` 起停、`/info` 无 `theme`、旧主题接口已移除、固件版本告警）· G 性能不变量（怠速零画布/零弧值、节拍/预算、
 无宽线、只 1 块 canvas）· H 场景补间看门狗兜底；并对 main / previews/main / wlanfuc / ui.lua 做静态守护
-（不得依赖 `sys.wait` 驱动循环、热路径不得新建 `pcall` 闭包、ui.lua 无 `table.remove`/`drawHalo`/主题切换接口）。
+（不得依赖 `sys.wait` 驱动循环、热路径不得新建 `pcall` 闭包、ui.lua 无 `table.remove`/`drawHalo`/主题切换接口、无实例 root 容器）。
 
 ## 已知边界
 
 - 尚未在真实 320×240 QLCD / 实车完成上板目视验证；干跑通过只代表 Lua 逻辑、参数与调用预算正确。
 - 视觉差异：辉光由「沿指示弧的 22px 脉动折线」改为「22px 原生 arc 辉光」；心跳由「canvas 十字粗线圆点」改为「8×8 原生圆点」；
   粒子上限与生成率下调（密度略减，单笔速度线粗细/寿命不变）；入场动画只位移不淡入。均保持同一配色与几何布局。
-- 预览实例会额外申请一份 182×182×2 的 `zbuff`（约 66KB）并在结束销毁；频繁预览产生的少量 Lua GC 垃圾由 LuatOS GC 回收。
-  销毁前已按约定先把 canvas 信号回调换成空函数再 `obj_del`，避免 zbuff 缓冲双重释放；任何主题销毁后都要停掉其 `lv_anim` 与任务。
+- 一键预览复用常驻实例：不再创建第二棵控件树/第二块 66KB `zbuff`，也不调用 `destroy()`；进入与退出预览时取消在途补间/场景任务
+  并瞬时复位（`resetRuntime`），随后按缓存的 `S` 回放页面/状态/最新遥测。预览期间改动配色/图片即时生效并保留，预览结束后不改变
+  车辆连接，只恢复预览前页面并应用期间缓存的最新遥测/断链状态（`lastLocked` 决定离线时停在锁车还是离线仪表页）。
+  `thm_demo.lua` 仍必须打包（首次预览时 `require`，缺失会导致预览启动失败并回到原现场）。
 - 固件要求：**LuatOS V1008_15 及以上**（见 `../../../luatos/LuatOS-SoC_V1008_15_ESP32S3.soc`，MD5 `36df43fd81cd705efc5eeb22c4fb29fb`）；
   V1008_14 会在 `wlan.createAP` 处因内部 RAM 不足触发 `ieee80211_hostap_attach` 空指针崩溃（已由脚本启动时打印告警）。
   Lua 5.3+ 均可，代码未使用 5.4 专属语法。

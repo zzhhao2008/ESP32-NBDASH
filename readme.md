@@ -45,7 +45,7 @@ ESP32-NBDASH/
 
 多主题工程已处理热切换 / 预览时的 `zbuff` + canvas 双重释放崩溃，预览模式不再依赖异步入场动画，预览结束会恢复当前主题的最新页面与遥测；手机网页的 `/info` 轮询在已连接时 1 秒一次、未连接时 10 秒一次，`/themes` 不做秒级轮询。详见 [`multitheme/readme.md`](./nbdash/multitheme/readme.md)。
 
-[`singletheme/apex/`](./nbdash/singletheme/apex/README.md) 是 APEX 从 multitheme 抽离后的单主题独立工程：去掉主题管理器与主题切换（`/themes` `/setTheme` `/previewTheme`），保留 `ui.lua` 全局接口、`/theme` 配色、`/upload` 图片、OTA、日志与一键预览（`POST /preview`、`POST /preview/stop`）；性能上把 182×182 速度弧区统一节拍到约 22Hz、辉光与待机心跳改为原生 arc / 8×8 圆点、粒子改对象池并把并发 38→24，干跑实测怠速零画布重绘、行驶画布画线 −64%。
+[`singletheme/apex/`](./nbdash/singletheme/apex/README.md) 是 APEX 从 multitheme 抽离后的单主题独立工程：去掉主题管理器与主题切换（`/themes` `/setTheme` `/previewTheme`），保留 `ui.lua` 全局接口、`/theme` 配色、`/upload` 图片、OTA、日志与一键预览（`POST /preview`、`POST /preview/stop`）；性能上把 182×182 速度弧区统一节拍到约 22Hz、辉光与待机心跳改为原生 arc / 8×8 圆点、粒子改对象池并把并发 38→24；一键预览复用同一实例进入演示模式（不建第二棵树/第二块 zbuff，实时遥测仅缓存、结束瞬时回放），并去掉额外 root 容器、热路径重复 `pcall`、看门狗每 8 帧检查、遥测日志 60s 一次；干跑实测怠速零画布重绘、行驶画布画线 −64%。
 
 # ESP32-BYDBLE
 

@@ -8,7 +8,7 @@
 --   注: 无按键、无扫描列表 UI; 扫描/日志/清除配置都在网页上
 ------------------------------------------------------------
 PROJECT = "NBDASH_APEX"
-VERSION = "1.0.0"
+VERSION = "2.5.0"
 -- sys库是标配
 _G.sys = require("sys")
 _G.sysplus = require("sysplus")
@@ -722,18 +722,25 @@ local refreshFrame = 0
 local refreshLogTick = 0
 local refreshT0 = nil
 local refreshErrCnt = 0
+local watchFrame = 0          -- 看门狗降频: 每 8 帧(约 240ms)检查一次, 18s/20s/1.5s 超时足够
+local WATCH_EVERY = 8
+local TELEMETRY_LOG_TICKS = 400 -- 遥测快照串口日志间隔: 400×150ms ≈ 60s(原 100≈15s)
 
 -- 刷新体独立成函数: pcall 直接引用函数, 不再每 30ms 新建一个闭包
 local function refreshTickOnce()
     local now = mcu.ticks()
 
-    -- 延时动作: 扫描/连接超时看门狗 / 手机离开 AP 后恢复蓝牙
-    scanWatchCheck(now)
-    connWatchCheck(now)
-    if apResumeAt and now >= apResumeAt then
-        apResumeAt = nil
-        if not apClientUp then
-            resumeBleAfterAp()
+    -- 延时动作降频检查(约 240ms 一次): 扫描/连接超时看门狗 / 手机离开 AP 后恢复蓝牙
+    watchFrame = watchFrame + 1
+    if watchFrame >= WATCH_EVERY then
+        watchFrame = 0
+        scanWatchCheck(now)
+        connWatchCheck(now)
+        if apResumeAt and now >= apResumeAt then
+            apResumeAt = nil
+            if not apClientUp then
+                resumeBleAfterAp()
+            end
         end
     end
 
@@ -758,8 +765,8 @@ local function refreshTickOnce()
             if info then
                 updateDash(info)
                 refreshLogTick = refreshLogTick + 1
-                -- 遥测快照日志降频(原每 3s 一次 json.encode + 串口输出, 纯开销)
-                if refreshLogTick >= 100 then
+                -- 遥测快照日志降频(原每 3s 一次 json.encode + 串口输出; 现约 60s 一次)
+                if refreshLogTick >= TELEMETRY_LOG_TICKS then
                     refreshLogTick = 0
                     log.info("nbdash", "telemetry", json.encode(info))
                 end

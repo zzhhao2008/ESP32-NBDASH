@@ -28,7 +28,14 @@
 ------------------------------------------------------------
 ui = ui or {}
 
-local DEMO = require "thm_demo"
+-- thm_demo 仅在首次「一键预览」时加载(离线演示入口 previews/main.lua 自行 require)
+local DEMO = nil
+local function loadDemo()
+    if DEMO == nil then
+        DEMO = require "thm_demo"
+    end
+    return DEMO
+end
 
 ------------------------------------------------------------
 -- 热路径函数局部化（避免每帧全局表查找）
@@ -550,22 +557,12 @@ end
 ------------------------------------------------------------
 -- 实例工厂
 ------------------------------------------------------------
-local function newInstance(opts)
-    -- 每个实例自建全屏根容器：所有控件挂它下面，预览结束可整体销毁
-    local root = LV.cont_create(LV.scr_act(), nil)
-    LV.obj_set_size(root, 320, 240)
-    LV.obj_set_pos(root, 0, 0)
-    LV.obj_set_style_local_pad_all(root, MAIN_PART, ST_DEF, 0)
-    LV.obj_set_style_local_radius(root, MAIN_PART, ST_DEF, 0)
-    LV.obj_set_style_local_border_width(root, MAIN_PART, ST_DEF, 0)
-    setBgColor(root, C.bg)
-    LV.obj_set_style_local_bg_opa(root, MAIN_PART, ST_DEF, 255)
-
-    local ui = { root = root, elems = {} }
+local function newInstance()
+    local ui = { elems = {} }
     local alive = true
     local animList = {}
-    -- 预览模式: 不播补间/入场滑动，场景直接切换(预览由虚拟时间轴驱动)
-    local previewMode = type(opts) == "table" and opts.preview and true or false
+    -- 瞬时模式(预览演示/预览结束恢复现场): 跳过入场滑动与场景补间，场景直接切换
+    local instant = false
 
     -- 主题相关控件登记(网页改配色时无需重建 UI, 直接改样式)
     local skin = { dim = {}, panel = {}, track = {}, barbg = {}, bg = {}, cfg = {} }
@@ -660,7 +657,7 @@ local function newInstance(opts)
     -- 前向声明(实例内互相调用)
     --------------------------------------------------------
     local sceneSet, dashShow, configShow, refreshCfg
-    local setCfgSta, applyBgMode
+    local setSta, setCfgSta, applyBgMode
     local renderArc, renderPowerBar, renderGear, renderBattery
     local updateDash, dashClear, applyColors, tickStatus, updateHeartbeat, hideGlow
     local buildConfig, buildUI, applyImage, uiTick, carFx
@@ -965,13 +962,15 @@ local function newInstance(opts)
     -- 首次配置引导页(手机连 AP → 浏览器配置; 非仪表视觉重点, 沿用原版式)
     --------------------------------------------------------
     buildConfig = function()
-        local c = LV.cont_create(root, nil) -- 注意: 不挂在仪表盘容器里
+        local c = LV.cont_create(LV.scr_act(), nil) -- 独立顶层页(不挂在仪表盘容器里)
         LV.obj_set_size(c, 320, 240)
         LV.obj_set_pos(c, 0, 0)
         LV.obj_set_style_local_pad_all(c, MAIN_PART, ST_DEF, 0)
         LV.obj_set_style_local_radius(c, MAIN_PART, ST_DEF, 0)
-        LV.obj_set_style_local_bg_opa(c, MAIN_PART, ST_DEF, OPA_TRANSP)
+        setBgColor(c, C.bg)
+        LV.obj_set_style_local_bg_opa(c, MAIN_PART, ST_DEF, 255)
         LV.obj_set_style_local_border_width(c, MAIN_PART, ST_DEF, 0)
+        skinAdd(skin.bg, c)
         ui.cfg = c
         g.cfgStaOk = false
 
@@ -1013,19 +1012,20 @@ local function newInstance(opts)
     -- 创建界面
     --------------------------------------------------------
     buildUI = function()
-        ui.scr = root
-        setBgColor(root, C.bg)
-
-        -- 根容器: 入场滑入(仅位移)
-        local cont = LV.cont_create(root, nil)
+        -- 仪表盘顶层容器直接挂 scr_act(不再多包一层全屏 root); 不透明页面底色
+        setBgColor(LV.scr_act(), C.bg)
+        local cont = LV.cont_create(LV.scr_act(), nil)
         LV.obj_set_size(cont, 320, 240)
         LV.obj_set_pos(cont, 0, 0)
         LV.obj_set_style_local_pad_all(cont, MAIN_PART, ST_DEF, 0)
         LV.obj_set_style_local_radius(cont, MAIN_PART, ST_DEF, 0)
-        LV.obj_set_style_local_bg_opa(cont, MAIN_PART, ST_DEF, OPA_TRANSP)
+        setBgColor(cont, C.bg)
+        LV.obj_set_style_local_bg_opa(cont, MAIN_PART, ST_DEF, 255)
         LV.obj_set_style_local_border_width(cont, MAIN_PART, ST_DEF, 0)
+        ui.scr = cont
         ui.cont = cont
-        ui.contSlide = previewMode and noop or mkSlider(cont)
+        skinAdd(skin.bg, cont)
+        ui.contSlide = mkSlider(cont)
         ui.elems[1] = cont
 
         -- 自定义背景图: 压在容器最底层(仪表/锁车场景都在它之上)
@@ -1047,7 +1047,7 @@ local function newInstance(opts)
         LV.obj_set_style_local_bg_opa(dash, MAIN_PART, ST_DEF, OPA_TRANSP)
         LV.obj_set_style_local_border_width(dash, MAIN_PART, ST_DEF, 0)
         ui.dash = dash
-        ui.dashFade = previewMode and noop or mkTween(dash, 0)
+        ui.dashFade = mkTween(dash, 0)
 
         -- ① FX 画布(最底层): 刻度 + 速度粒子
         local buf = zbuff.create({ FX_W, FX_H, 16 }, 0, zbuff.HEAP_AUTO)
@@ -1157,7 +1157,7 @@ local function newInstance(opts)
         LV.obj_set_style_local_bg_opa(lockLayer, MAIN_PART, ST_DEF, OPA_TRANSP)
         LV.obj_set_style_local_border_width(lockLayer, MAIN_PART, ST_DEF, 0)
         ui.lockLayer = lockLayer
-        ui.lockFade = previewMode and noop or mkTween(lockLayer, 0)
+        ui.lockFade = mkTween(lockLayer, 0)
 
         -- 270° 锁车环(135° → 45°, 开口朝下)
         ui.lkArc = mkSolidArc(lockLayer, LOCK_CX - LOCK_R, LOCK_CY - LOCK_R, LOCK_R * 2, 8,
@@ -1172,7 +1172,7 @@ local function newInstance(opts)
         ui.car = LV.img_create(cont, nil)
         LV.img_set_src(ui.car, manifest.car or CAR_IMG)
         LV.obj_set_pos(ui.car, CAR_X, CAR_Y)
-        ui.carRun = previewMode and noop or mkTween(ui.car, CAR_Y)
+        ui.carRun = mkTween(ui.car, CAR_Y)
 
         -- ⑧ 顶栏(挂根容器, 锁车画面同样可见): 饰线 + 呼吸状态灯 + 状态文字
         ui.rail = skinAdd(skin.barbg, mkBox(cont, 0, L.RAIL_Y, 320, 2, 0, C.track))
@@ -1327,8 +1327,8 @@ local function newInstance(opts)
         if (g.scene == "lock") == locked then
             return false
         end
-        if previewMode then
-            -- 预览模式: 直接切场景(不建 sys.wait 补间任务、不置 sceneBusy)
+        if instant then
+            -- 瞬时模式(预览/恢复现场): 直接切场景(不建 sys.wait 补间任务、不置 sceneBusy)
             g.sceneBusy = false
             g.sceneDeadline = nil
             g.lockKnown = true
@@ -1377,7 +1377,7 @@ local function newInstance(opts)
             g.bigAcc = 0
             g.fxRedraw = true
             if not was then
-                if previewMode then
+                if instant then
                     LV.obj_set_pos(ui.cont, 0, 0)
                 else
                     ui.contSlide(16, 0, 260)
@@ -2115,7 +2115,7 @@ local function newInstance(opts)
     -- 配色应用: 把 C 里的颜色重新刷到本实例静态控件 + 重绘动态读数
     --------------------------------------------------------
     applyColors = function()
-        setBgColor(root, C.bg)
+        setBgColor(LV.scr_act(), C.bg)
 
         local list = skin.dim
         for i = 1, #list do
@@ -2299,12 +2299,82 @@ local function newInstance(opts)
     --------------------------------------------------------
     buildUI()
 
+    -- 运行期软复位: 预览演示与预览结束恢复现场前调用, 清掉在途补间/任务与动态缓存,
+    -- 让同一套控件树可以立即重放另一份状态(不再新建第二棵树/第二块 zbuff)
+    local function resetRuntime()
+        g.sceneGen = g.sceneGen + 1
+        g.sceneBusy = false
+        g.sceneDeadline = nil
+        g.sceneTarget = nil
+        if LV.anim_del then
+            for i = 1, #animList do
+                local a = animList[i]
+                if type(a) == "table" and a.var then
+                    pcall(LV.anim_del, a.var)
+                end
+            end
+        end
+        g.spdT, g.spd = 0, 0
+        g.pwT, g.pw = 0, 0
+        g.batT, g.bat, g.batValid = 0, 0, false
+        g.prevSpd, g.accel, g.boost = 0, 0, false
+        g.blinkT, g.bootMs = 0, 0
+        g.gearFlash, g.gearTxt = 0, nil
+        g.locked = false
+        g.lockKnown = false
+        g.carFirst = true
+        g.lockT = 0
+        g.lastInfo = nil
+        g.clearMsg, g.clearColor = nil, nil
+        g.stale = false
+        g.dashShown = false
+        g.fxAcc, g.fxStepAcc, g.bigAcc = 0, 0, 0
+        g.fxRedraw = false
+        g.staOk = false
+        g.cfgStaOk = false
+        g.on = false
+        g.cfgOn = false
+        active = 0
+        if g.glowOn then
+            LV.obj_set_hidden(ui.glow, true)
+        end
+        if g.hbOn then
+            LV.obj_set_hidden(ui.hb, true)
+        end
+        resetCache()
+        sceneSet("none")
+        if ui.cont then
+            LV.obj_set_pos(ui.cont, 0, 0)
+            LV.obj_set_style_local_opa_scale(ui.cont, MAIN_PART, ST_DEF, 255)
+        end
+        if ui.dash then
+            LV.obj_set_style_local_opa_scale(ui.dash, MAIN_PART, ST_DEF, 255)
+        end
+        if ui.lockLayer then
+            LV.obj_set_style_local_opa_scale(ui.lockLayer, MAIN_PART, ST_DEF, 255)
+        end
+        if ui.car then
+            carSnap(CAR_X, 255)
+        end
+    end
+
+    -- 把缓动显示值直接落到目标值(恢复现场后数值立即正确, 不出现从 0 爬升)
+    local function snapValues()
+        g.spd, g.pw, g.bat = g.spdT, g.pwT, g.batT
+        g.prevSpd, g.accel = g.spd, 0
+        g.bootMs = 0
+    end
+
     local inst
     inst = {
         id = "apex",
         name = "APEX",
-        root = root,
         alive = true,
+        setInstant = function(on)
+            instant = on and true or false
+        end,
+        resetRuntime = resetRuntime,
+        snapValues = snapValues,
         setSta = setSta,
         setCfgSta = setCfgSta,
         refreshCfg = refreshCfg,
@@ -2344,9 +2414,14 @@ local function newInstance(opts)
                     end
                 end
             end
-            -- 整体删除控件树
+            -- 整体删除控件树(仪表盘顶层容器 + 懒创建的配置页)
             if LV.obj_del then
-                pcall(LV.obj_del, root)
+                if ui.cont then
+                    pcall(LV.obj_del, ui.cont)
+                end
+                if ui.cfg then
+                    pcall(LV.obj_del, ui.cfg)
+                end
             end
             -- 释放常驻动画模板
             if LV.anim_free then
@@ -2436,7 +2511,7 @@ function uiThemeReset()
 end
 
 ------------------------------------------------------------
--- 单主题运行期状态: 常驻实例 + 可选预览实例
+-- 单主题运行期状态: 常驻实例 + 一键预览(同一实例的演示模式, 不建第二棵树)
 ------------------------------------------------------------
 local S = {
     inst = nil,
@@ -2444,13 +2519,14 @@ local S = {
     staTxt = "", staCol = nil,
     cfgTxt = nil, cfgCol = nil,
     dashInfo = nil,           -- 最近一份遥测（预览结束后恢复）
+    lastLocked = nil,         -- 最近遥测的锁车状态（离线恢复时判断该停在锁车还是仪表页）
     cleared = true,
     clearMsg = "等待数据", clearCol = nil,
-    preview = nil,            -- { inst, t, frame, duration, phase, curPhase, offline }
+    preview = nil,            -- { demo, t, frame, duration, phase, curPhase, offline }
 }
 
-local function buildInstance(opts)
-    local ok, inst = pcall(newInstance, type(opts) == "table" and opts or {})
+local function buildInstance()
+    local ok, inst = pcall(newInstance)
     if not ok or type(inst) ~= "table" then
         log.error("nbdash", "创建 APEX 实例失败", tostring(inst))
         return nil, tostring(inst)
@@ -2458,7 +2534,9 @@ local function buildInstance(opts)
     return inst
 end
 
--- 把缓存的页面/状态重放到实例（预览结束后恢复常驻实例）
+-- 把缓存的页面/状态重放到实例（预览结束后恢复常驻现场）
+--   注意: 同一实例刚跑完演示, 控件树可能停在演示数据上, 因此这里按 S 完整回放,
+--   并配合 snapValues 让读数直接落到目标值。
 local function restoreState(inst)
     if inst.setSta then
         inst.setSta(S.staTxt, S.staCol)
@@ -2480,15 +2558,36 @@ local function restoreState(inst)
         inst.refreshCfg()
     end
     if S.cleared then
+        -- 离线恢复: 之前已解锁过 → 停在仪表页显示离线读数; 否则保持锁车画面(同断链前状态)
+        if S.page == "dash" and S.lastLocked == false and inst.updateDash then
+            inst.updateDash({ locked = false, speed = 0, power = 0 })
+        end
         if inst.dashClear then
             inst.dashClear(S.clearMsg or "等待数据", S.clearCol)
         end
     elseif S.dashInfo and inst.updateDash then
         inst.updateDash(S.dashInfo)
     end
+    if inst.snapValues then
+        inst.snapValues()
+    end
     if inst.uiTick then
         inst.uiTick(0)
     end
+end
+
+-- 结束演示并恢复常驻现场(瞬时完成, 不播放补间/点火扫表, 不创建任务)
+local function restoreLive(inst)
+    if not inst then
+        return
+    end
+    inst.setInstant(true)
+    inst.resetRuntime()
+    local ok, err = pcall(restoreState, inst)
+    if not ok then
+        log.warn("nbdash", "预览结束后恢复状态失败", tostring(err))
+    end
+    inst.setInstant(false)
 end
 
 local function stopPreview(reason)
@@ -2497,20 +2596,7 @@ local function stopPreview(reason)
         return false
     end
     S.preview = nil
-    if p.inst and p.inst.destroy then
-        pcall(p.inst.destroy)
-    end
-    local base = S.inst
-    if base then
-        -- 预览期间常驻实例根容器被隐藏；先恢复显示再回放状态
-        if base.root then
-            LV.obj_set_hidden(base.root, false)
-        end
-        local ok, err = pcall(restoreState, base)
-        if not ok then
-            log.warn("nbdash", "预览结束后恢复状态失败", tostring(err))
-        end
-    end
+    restoreLive(S.inst)
     log.info("nbdash", "主题预览结束", tostring(reason or ""))
     return true
 end
@@ -2525,35 +2611,32 @@ local function previewAdvance(dt)
         stopPreview("done")
         return
     end
-    local inst = p.inst
-    if inst.uiTick then
-        inst.uiTick(dt)
-    end
+    local inst = S.inst
+    inst.uiTick(dt)
     p.frame = p.frame + 1
     if p.frame >= 5 then
         p.frame = 0
-        local tt = math.fmod(p.t, DEMO.CYCLE)
-        local ph = DEMO.phase(tt)
+        local demo = p.demo
+        local tt = math.fmod(p.t, demo.CYCLE)
+        local ph = demo.phase(tt)
         if ph ~= p.curPhase then
             p.curPhase = ph
             p.phase = ph
             log.info("nbdash-preview", string.format("t=%.1fs %s", p.t, ph))
         end
-        local info, off = DEMO.snap(tt)
+        local info, off = demo.snap(tt)
         if off then
             if not p.offline then
                 p.offline = true
-                if inst.setSta then inst.setSta("断开, 自动重连") end
-                if inst.dashClear then inst.dashClear("离线, 自动重连中…") end
+                inst.setSta("断开, 自动重连")
+                inst.dashClear("离线, 自动重连中…")
             end
         else
             if p.offline then
                 p.offline = false
-                if inst.setSta then inst.setSta("在线") end
+                inst.setSta("在线")
             end
-            if inst.updateDash then
-                inst.updateDash(info)
-            end
+            inst.updateDash(info)
         end
     end
 end
@@ -2641,10 +2724,7 @@ end
 function dashVisible()
     local inst = S.inst
     if inst and inst.dashVisible then
-        local ok, v = pcall(inst.dashVisible)
-        if ok then
-            return v and true or false
-        end
+        return inst.dashVisible() and true or false
     end
     return false
 end
@@ -2656,13 +2736,14 @@ function updateDash(info)
     -- 直接保存引用(主循环每次 nbdash.info() 都是新表, 不会被改写), 避免每 150ms 拷贝分配
     S.dashInfo = info
     S.cleared = false
+    if info.locked ~= nil then
+        S.lastLocked = info.locked and true or false
+    end
     local inst = S.inst
-    -- 预览覆盖层显示期间，常驻实例不再刷新(否则两套控件树同时绘制)
-    if inst and not S.preview and inst.updateDash then
-        local ok, err = pcall(inst.updateDash, info)
-        if not ok then
-            log.warn("nbdash", "updateDash 出错", tostring(err))
-        end
+    -- 预览(演示模式)期间不改动控件树, 只记录最新遥测, 结束后由 restoreState 回放
+    -- 热路径: 主循环/演示入口外层均有 pcall 错误边界, 不再套内层 pcall
+    if inst and not S.preview then
+        inst.updateDash(info)
     end
 end
 
@@ -2672,11 +2753,8 @@ function dashClear(msg, color)
     S.clearCol = color
     S.dashInfo = nil
     local inst = S.inst
-    if inst and not S.preview and inst.dashClear then
-        local ok, err = pcall(inst.dashClear, msg, color)
-        if not ok then
-            log.warn("nbdash", "dashClear 出错", tostring(err))
-        end
+    if inst and not S.preview then
+        inst.dashClear(msg, color)
     end
 end
 
@@ -2691,11 +2769,8 @@ function uiTick(dt)
         return
     end
     local inst = S.inst
-    if inst and inst.uiTick then
-        local ok, err = pcall(inst.uiTick, dt)
-        if not ok then
-            log.error("nbdash", "uiTick 出错", tostring(err))
-        end
+    if inst then
+        inst.uiTick(dt) -- 外层 main/uiRefreshTick 已有 pcall, 热路径不再重复套 pcall
     end
 end
 
@@ -2766,16 +2841,19 @@ function uiImageReset(kind)
 end
 
 ------------------------------------------------------------
--- 一键预览: 临时创建一个预览实例播放 thm_demo 虚拟时间轴
---   预览期间隐藏常驻实例根容器(只绘制预览树), 结束/停止销毁预览实例并恢复常驻状态
+-- 一键预览: 同一实例进入演示模式, 播放 thm_demo 虚拟时间轴
+--   不新建第二棵控件树 / 第二块 zbuff; 预览期间 S 继续缓存实时状态(不写入控件树),
+--   结束/停止后瞬时复位并回放常驻现场
 ------------------------------------------------------------
-local function initPreviewInstance(inst)
-    if inst.configShow then inst.configShow(false) end
-    if inst.dashShow then inst.dashShow(false) end
-    if inst.setSta then inst.setSta("在线") end
-    if inst.dashShow then inst.dashShow(true) end
-    local info0 = DEMO.snap(0)
-    if info0 and inst.updateDash then
+local function enterDemo(inst, demo)
+    inst.setInstant(true)
+    inst.resetRuntime()
+    inst.configShow(false)
+    inst.dashShow(false)
+    inst.setSta("在线")
+    inst.dashShow(true)
+    local info0 = demo.snap(0)
+    if info0 then
         inst.updateDash(info0)
     end
 end
@@ -2805,32 +2883,29 @@ end
 -- 启动预览: sec 为预览秒数(默认一轮演示 34s, 限制 5..120)
 function uiPreviewStart(sec)
     stopPreview("replace")
-    local inst, err = buildInstance({ preview = true })
+    local inst = S.inst
     if not inst then
-        return false, "预览创建失败: " .. tostring(err)
+        return false, "UI 未就绪"
     end
-    local dur = tonumber(sec) or DEMO.CYCLE
+    local demo = loadDemo()
+    local dur = tonumber(sec) or demo.CYCLE
     if dur < 5 then
         dur = 5
     elseif dur > 120 then
         dur = 120
     end
-    local initOk, initErr = pcall(initPreviewInstance, inst)
+    local initOk, initErr = pcall(enterDemo, inst, demo)
     if not initOk then
         log.error("nbdash", "预览初始化失败", tostring(initErr))
-        if inst.destroy then pcall(inst.destroy) end
+        restoreLive(inst)
         return false, "预览初始化失败: " .. tostring(initErr)
     end
-    -- 隐藏常驻实例根容器: 预览期间只绘制预览树, 不重复绘制底下的整套控件
-    if S.inst and S.inst.root then
-        LV.obj_set_hidden(S.inst.root, true)
-    end
     S.preview = {
-        inst = inst,
+        demo = demo,
         t = 0,
         frame = 0,
         duration = dur,
-        phase = DEMO.phase(0),
+        phase = demo.phase(0),
         curPhase = "",
         offline = false,
     }

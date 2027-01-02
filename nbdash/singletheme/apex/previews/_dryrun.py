@@ -614,22 +614,26 @@ print("  PASS 数据/场景/离线恢复")
 """
 
 TEST_C = r"""
-print("== C. 一键预览: 34s 全时间轴/节拍/停止/恢复 ==")
+print("== C. 一键预览: 同实例演示模式 / 34s 全时间轴 / 停止与恢复 ==")
 require "ui"
 dashShow(true)
 setSta("在线")
 updateDash(info({speed = 25, power = 400, battery = 70}))
 stepFrame(10)
-local baseRoot = OBJS[2]
-assert(baseRoot and baseRoot.kind == "cont" and baseRoot.w == 320, "常驻实例根容器")
+local cont = OBJS[2]
+assert(cont and cont.kind == "cont" and cont.w == 320, "仪表盘顶层容器应直接挂 scr_act")
+assert(cont.parent and cont.parent.kind == "scr", "不再套额外全屏 root 容器")
+local objsBefore = #OBJS
 local tasksBefore = #tasks
 local ok, msg = uiPreviewStart()
 assert(ok == true, "启动预览失败: " .. tostring(msg))
 assert(uiPreviewActive() == true, "预览进行中")
 local st = uiPreviewStatus()
 assert(st and st.total == 34 and st.left == 34 and st.name == "APEX", "预览初始状态")
-assert(baseRoot.hidden == true, "预览期间应隐藏常驻实例根容器(避免双树叠加绘制)")
-assert(dashVisible() == true, "预览不改变常驻页面状态")
+-- 同实例演示: 不新建第二棵控件树 / 第二块 canvas, 原容器仍显示
+assert(#OBJS == objsBefore, "预览不得新建控件对象, before=" .. objsBefore .. " after=" .. #OBJS)
+assert(#findObjs("canvas") == 1, "预览期间仍只有 1 块 FX canvas")
+assert(cont.hidden == false and dashVisible() == true, "预览复用同一控件树显示")
 resetMetrics()
 local frames = 0
 while uiPreviewStatus() ~= nil and frames < 1300 do
@@ -640,12 +644,25 @@ while uiPreviewStatus() ~= nil and frames < 1300 do
         assert(not labelVisible("已锁车"), "预览 3.45s 锁车层应隐藏")
         assert(labelVisible("在线"), "预览顶栏在线")
     end
+    if frames == 200 then
+        -- 预览期间实时遥测只缓存不写控件树(演示不被实时数据打断)
+        updateDash(info({speed = 44, power = 900, battery = 55, voltage = 51.2, locked = false,
+            gear = 3, range = 30, trip = 15, trip_time = 3600}))
+        assert(not labelVisible("44"), "演示期间实时遥测不应写入同一控件树")
+    end
 end
 local ticks, maxLines, maxArcSets = TICK_METRICS.canvasTicks, TICK_METRICS.maxCanvasLines, TICK_METRICS.maxArcSets
 assert(uiPreviewStatus() == nil, "34s 后预览应自动结束")
 assert(frames >= 1100 and frames <= 1200, "预览帧数异常: " .. tostring(frames))
-assert(baseRoot.hidden == false, "预览结束后应恢复常驻实例显示")
+assert(#OBJS == objsBefore, "预览结束不得残留/新建控件对象")
 assert(#tasks == tasksBefore, "预览模式不应创建补间任务, before=" .. tasksBefore .. " after=" .. #tasks)
+-- 恢复现场: 显示预览期间缓存的最新实时遥测(44)与实时状态, 瞬时落值不扫表
+assert(cont.hidden == false and dashVisible() == true, "预览结束后恢复仪表显示")
+assert(labelVisible("44"), "预览结束后应恢复实时遥测 44")
+assert(labelVisible("在线"), "预览结束后恢复实时状态")
+resetMetrics()
+stepFrame(5)
+assert(TICK_METRICS.maxArcSets <= 2, "恢复后弧值刷新受节拍约束")
 assert(CANVAS_WIDE == 0, "canvas 不应再画宽线(辉光/心跳已改原生对象)")
 assert(maxLines <= 17 + 24 * 2, "单帧 canvas 画线数超预算: " .. maxLines)
 assert(maxArcSets <= 2, "单帧 arc_set_value 应 ≤2(主弧+辉光): " .. maxArcSets)
@@ -659,21 +676,46 @@ stepFrame(30)
 assert(uiPreviewStatus() ~= nil and uiPreviewStatus().left <= 5, "剩余时间")
 local was, smsg = uiPreviewStop()
 assert(was == true and uiPreviewStatus() == nil, "手动停止预览")
-assert(baseRoot.hidden == false, "停止后恢复常驻实例显示")
+assert(cont.hidden == false and labelVisible("44"), "停止后恢复常驻现场")
 local again, amsg = uiPreviewStop()
 assert(again == false and tostring(amsg):find("没有预览") ~= nil, "重复停止提示")
--- 配置页上预览: 结束恢复配置页
+-- 配置页上预览: 期间临时显示演示, 结束恢复配置页
 configShow(true)
+assert(cfgVisible() == true and dashVisible() == false, "切到配置页")
 assert(uiPreviewStart(5) == true)
+assert(#OBJS == objsBefore or #findObjs("qrcode") ~= nil, "预览不重建控件树")
+assert(cfgVisible() == false and dashVisible() == true, "配置页发起预览: 演示临时占用显示")
 stepFrame(10)
-assert(baseRoot.hidden == true)
 stepFrame(190)
 assert(uiPreviewStatus() == nil, "5s 预览自动结束")
 assert(cfgVisible() == true and dashVisible() == false, "预览结束恢复配置页")
-assert(baseRoot.hidden == false, "配置页预览结束恢复根容器")
+assert(cont.hidden == true, "配置页显示时仪表容器隐藏")
+-- 锁车状态下预览 → 结束后恢复锁车画面
+dashShow(true)
+updateDash(info({locked = true, speed = 0, power = 0, battery = 70}))
+stepFrame(120)
+assert(labelVisible("已锁车"), "实时锁车画面")
+assert(uiPreviewStart(5) == true)
+stepFrame(20)
+assert(uiPreviewStatus() ~= nil, "锁车时也能进入预览")
+assert(uiPreviewStop() == true and uiPreviewStatus() == nil)
+assert(labelVisible("已锁车"), "预览结束后恢复实时锁车画面")
+assert(labelVisible("在线"), "顶栏状态恢复")
+-- 解锁状态预览期间断链 → 结束后停在离线仪表页(不是锁车画面)
+dashShow(true)
+updateDash(info({locked = false, speed = 30, power = 500, battery = 60}))
+stepFrame(120)
+assert(not labelVisible("已锁车"), "已回到仪表页")
+assert(uiPreviewStart(5) == true)
+stepFrame(10)
+dashClear("离线, 自动重连中…")
+assert(uiPreviewStatus() ~= nil, "预览中缓存断链状态")
+assert(uiPreviewStop() == true and uiPreviewStatus() == nil)
+assert(labelVisible("--") and labelVisible("离线, 自动重连中…"), "离线恢复保持仪表页并显示断开提示")
+assert(not labelVisible("已锁车"), "离线恢复不应回到锁车画面")
 noLogErr("C")
 assert((DOUBLEFREE or 0) == 0, "canvas 删除前未解除 _canvas_gc → 双重释放")
-print("  PASS 预览全程/节拍/停止/恢复, frames=" .. frames .. " canvasTicks=" .. ticks
+print("  PASS 预览全程(同实例)/节拍/停止/恢复, frames=" .. frames .. " canvasTicks=" .. ticks
     .. " maxLines=" .. maxLines)
 """
 
@@ -968,6 +1010,12 @@ for bad in ("uiThemeSelect", "uiThemeList", "uiThemeCurrent", "setTheme", "theme
 # 单主题约束: 不存在 thm_* 主题切换文件引用
 assert "thm_apex" not in mcode and "thm_demo" not in mcode
 assert "thm_ntm" not in ucode and "thm_def" not in ucode
+# 结构守护: 顶层容器直挂 scr_act(无额外 root), 预览复用同一实例(无第二实例/zbuff)
+assert "LV.cont_create(LV.scr_act(), nil)" in ucode, "仪表/配置顶层容器应直接挂 scr_act"
+assert "obj_del, root" not in ucode and "inst.root" not in ucode, "ui.lua 不应再有实例 root 容器"
+assert "preview = true" not in ucode and "resetRuntime" in ucode and "snapValues" in ucode, \
+    "预览应为同一实例演示模式(resetRuntime/snapValues)"
+assert "WATCH_EVERY" in mcode and "TELEMETRY_LOG_TICKS" in mcode, "main.lua 应有看门狗降频与遥测日志间隔常量"
 
 failed = 0
 for name, code, fskv_init in CASES:
