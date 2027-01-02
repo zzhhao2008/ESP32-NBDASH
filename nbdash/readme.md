@@ -9,7 +9,8 @@ nbdash/
 ├── singletheme/            单主题工程（每个目录可独立打包）
 │   ├── minitemplate/       最简 UI 模板，推荐二次开发起点
 │   ├── ntm/                NTM「熔岩 C1」主题
-│   ├── speedui/            APEX 竞速舱完整版 UI
+│   ├── apex/               APEX 竞速舱单主题版（multitheme 抽离 + 深度优化 + 一键预览）
+│   ├── speedui/            APEX 竞速舱完整版 UI（旧版）
 │   └── uidesign/           旧版大环仪表 UI
 ├── multitheme/             多主题工程（NTM / APEX / 默认 / 纯净）
 ├── drv/
@@ -22,7 +23,8 @@ nbdash/
 |---|---|---|
 | [`singletheme/minitemplate/`](./singletheme/minitemplate) | **最简 UI 示例模板**：完整保留配网、BLE 配对、OTA、日志业务，`ui.lua` 只保留配置引导页 + 最简仪表盘 | [`preview/main.lua`](./singletheme/minitemplate/preview/main.lua) 可离线演示 |
 | [`singletheme/ntm/`](./singletheme/ntm/README.md) | **NTM「熔岩 C1」主题**：JBM96 大字号车速、梯形状态签、四点旋转准星、24 段斜切功率条、Boost 能量带 / 辉光 | [`ntm/README.md`](./singletheme/ntm/README.md)、`preview/` 浏览器预览与 97 项干跑测试 |
-| [`singletheme/speedui/`](./singletheme/speedui) | **APEX 竞速舱完整版**：200° 速度弧、canvas 粒子、点火扫表、锁车车模、自定义配色 / 图片 | `preview/` 浏览器预览与干跑测试 |
+| [`singletheme/apex/`](./singletheme/apex/README.md) | **APEX 竞速舱单主题版**（multitheme 抽离）：保留一键预览与除主题切换外全部远程配置；重区域节拍刷新、原生辉光/心跳、粒子对象池、变化才调 LVGL | [`apex/README.md`](./singletheme/apex/README.md)、`previews/_dryrun.py` 干跑与性能计数器 |
+| [`singletheme/speedui/`](./singletheme/speedui) | **APEX 竞速舱完整版**（旧版）：200° 速度弧、canvas 粒子、点火扫表、锁车车模、自定义配色 / 图片 | `preview/` 浏览器预览与干跑测试 |
 | [`singletheme/uidesign/`](./singletheme/uidesign) | 旧版大环仪表 UI：右侧磁贴、车模与锁车场景动画 | `previews/` 配置页 / 锁车 / OTA / 看门狗测试 |
 | [`multitheme/`](./multitheme/readme.md) | **多主题工程**：把 NTM / APEX / 默认集成为 `thm_ntm.lua` / `thm_apex.lua` / `thm_def.lua`，并新增「纯净仪表」`thm_pure.lua`（只显示车速/功率/连接状态，圆弧+数字+粒子辉光）；手机配置页可热切换与一键预览 | [`multitheme/readme.md`](./multitheme/readme.md)、`previews/pure_design.html`、`previews/` 干跑测试 |
 
@@ -49,6 +51,7 @@ nbdash/
    - `main.lua`、`ui.lua`、`wlanfuc.lua`、`drv.lua`、`index.html`
    - 所需字体 / 图片：`JBM56.bin`；完整版 UI 可能还需要 `JBM96.bin`、`car.png`、`lock.png`
 4. 烧录 ESP32-S3 固件包（见 [`../luatos/`](../luatos) 与根目录 [README](../readme.md)）。固件需包含 `nbdash`、`qlcd`、`lvgl`、`httpsrv`、`fskv` 等库。
+   > ⚠️ 必须用 **V1008_15 及以上**（`luatos/LuatOS-SoC_V1008_15_ESP32S3.soc`）：V1008_14 把 92KB 后备 Lua 堆静态放在内部 RAM，叠加 LVGL 后内部堆不足，`wlan.createAP` 启动 SoftAP 时会在 `ieee80211_hostap_attach` 空指针崩溃（LoadProhibited / EXCVADDR 0x2c）。
 5. 首次启动无配对凭证时，屏幕显示「首次配置」引导页：
    - 手机连接热点 `DASH_xxxx`，口令显示在屏幕上；
    - 浏览器打开 `http://192.168.4.1/`，在「扫描」页选择车辆；
@@ -58,6 +61,12 @@ nbdash/
 > LuatOS Tools 打包时可以直接在资源管理器中手动指定每个文件，不要求源文件与 `drv.lua` 放在同一目录；`require` 使用模块名字面量，文件最终需要位于脚本搜索路径或 `/luadb` 下。
 >
 > 只看 UI：把 `singletheme/minitemplate/preview/main.lua` 覆盖为工程目录的 `main.lua` 后打包，上电即用虚拟时间轴播放，不初始化蓝牙与 AP。
+
+## APEX 单主题工程 `singletheme/apex/`
+
+把 [`multitheme/thm_apex.lua`](./multitheme/thm_apex.lua) 抽离成独立单主题工程：`ui.lua` 直接就是 APEX 竞速舱（`new()` 工厂 + 全局 UI 接口 + 一键预览管理），不再有 `ui_theme` 持久化、主题列表与热切换。手机配置页保留除主题切换外的全部远程配置（仪表 / 扫描绑定 / 配色 `/theme` / 车辆与背景图片 `/upload`·`/img` / OTA / 日志），并保留「一键预览」：网页「个性化」页顶部按钮或 `POST /preview[?sec=N]`（`POST /preview/stop` 停止，`GET /preview` 查询），预览期间隐藏常驻实例根容器只绘制预览树，结束后恢复常驻页面与遥测。详见 [`apex/README.md`](./singletheme/apex/README.md)。
+
+性能优化要点（相对 `thm_apex.lua`）：182×182 速度弧区的弧值/辉光/粒子画布统一按约 22Hz 节拍刷新（`BIG_DT=0.04`），小控件仍按 30ms 按需更新；弧后辉光由 canvas 宽折线改为 1 个 22px 原生 arc；待机心跳由整块画布 9Hz 重绘改为 8×8 原生圆点（透明度量化）；粒子改用预分配对象池 + 交换删除，并发 38→24（行驶单帧画线峰值 ~48→~25）；刻度几何/衍生色预计算、颜色转换缓存、电池 8 段只刷变化段、同值状态不重复刷新；预览实例不创建补间模板；主循环 `pcall` 不再每帧建闭包。干跑实测（同桩对比）：怠速 150 帧 canvas 画线 722→0；行驶 300 帧 canvas 画线 12849→4619（−64%）、宽线 5550→0、背景色样式 214→50。
 
 ## 多主题工程 `multitheme/`
 
