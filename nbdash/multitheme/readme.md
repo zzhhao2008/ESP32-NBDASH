@@ -355,8 +355,9 @@ python previews/_dryrun.py          # 需要 python3 + pip install lupa
   - **Lua 层（当前固件即生效）**：`main.lua` 刷新循环改为 `sys.timerLoopStart(uiRefreshTick, 30)` 循环定时器（丢一帧下帧续上）；连接 20s 看门狗、手机离开 AP 后 1.5s 恢复蓝牙都改为循环定时器内按截止时刻检查；`previews/main.lua` 离线演示与 `wlanfuc.lua` 的 AP/HTTP 启动（原 `sys.wait(500/1000)`）同样改为循环定时器状态机；`thm_apex/thm_def` 的锁车/解锁补间加代次 `sceneGen` 与 4s 截止兜底（`uiTick` 到点直接落位，迟到的 `sys.wait` 任务自动作废）；`main.lua` 全部 nbdash/WLAN 事件回调包 `pcall`，避免单次异常让 `sys.run()` 退出。
   - **固件层（需重新编译 LUATOS_NG）**：`main/idf5_main.c` 合并投递 `lv_task_handler`（队列最多 1 条，消除 100Hz 消息洪水）；`luat_msgbus_freertos.c` 队列 256→512 并新增任务上下文可阻塞的 `luat_msgbus_put_wait()`；`luat_timer_freertos.c` 的定时器消息改用 `luat_msgbus_put_wait(&msg, 50)`，瞬时拥塞不再丢唤醒。只刷脚本不重编固件也能解决卡死（Lua 层自愈）；重编后从根上避免丢消息。
 - 多次「一键预览」会反复 `new()/destroy()` 主题实例，产生少量 Lua GC 垃圾（`zbuff`/闭包），由 LuatOS GC 回收；`destroy()` 会先按对象 `lvgl.anim_del(var)` 停掉运行中的动画副本、再 `obj_del(root)`、最后 `anim_free` 模板，任务/回调/补间入口均有 `alive` 守卫。若长期频繁预览担心内存碎片，建议在预览次数较多后重启或按需 `collectgarbage()`。
-- 预览/切换时的主题异常已用 `pcall` 隔离：预览初始化失败会立即销毁临时根容器并返回错误；`uiTick` 内预览或当前主题抛错只记日志/结束预览，不会让 `main.lua` 刷新循环退出（避免整屏停帧）。`setSta/setCfgSta/refreshCfg/configShow/dashShow/updateDash/dashClear` 转发也全部 `pcall` 保护，避免主题异常杀掉 `main.lua` 刷新任务。
-- 预览层出现后，`ui.lua` 的全局转发改为只缓存状态（页面/状态行/遥测），不再往被遮住的当前主题实例写入/重绘；预览结束时 `restoreState(当前实例)` 把缓存的最新状态补回，避免预览停在旧帧或底层恢复后不更新。
+- 预览/切换时的主题异常已隔离：预览初始化失败会立即销毁临时根容器并返回错误；预览 `uiTick` 抛错只记日志/结束预览。常驻主题的 `uiTick/updateDash` 热路径直接调用、不再每帧套 `pcall`，异常由 `main.lua` 刷新循环的 `pcall(refreshTickOnce)` 错误边界统一兜住（限频记日志，不会退出刷新循环）。`setSta/setCfgSta/refreshCfg/configShow/dashShow/dashClear` 等低频转发仍用 `pcall` 保护。
+- 预览层出现后，`ui.lua` 的全局转发改为只缓存状态（页面/状态行/遥测），不再往被遮住的当前主题实例写入/重绘，同时隐藏常驻实例根容器避免两套控件树叠加绘制；预览结束时恢复根容器显示并由 `restoreState` 把缓存的最新状态补回，避免预览停在旧帧或底层恢复后不更新。
+- 性能整理：`main.lua` 刷新循环的 `pcall` 改为引用固定函数 `refreshTickOnce`（不再每 30ms 新建闭包）；看门狗/AP 恢复/扫描超时等秒级任务从每帧检查降为每 8 帧（约 240ms）检查一次；遥测快照日志由约 3s 降为约 15s 一次；`ui.lua` 的 `updateDash` 直接保存快照引用（不再每 150ms 拷贝表），`uiTick/dashVisible/updateDash` 去掉热路径上的重复 `pcall`；`wlanfuc.lua` 启动状态机与 `previews/main.lua` 的 `pcall` 也改为引用固定函数。
 - `require` 的字面量分支是硬约束：**新增/删除主题必须同步修改 `ui.lua` 的 `requireTheme()`，不能改为传文件路径**。
 - 主题热切换只在 `main.lua` 已启动的界面生命周期内安全；若运行中收到异常事件导致页面状态与 `ui.lua` 缓存不一致，可在手机「主题」页重新点一次「应用主题」重建目标主题。
 - 手机配置页的「个性化」配色预览面板沿用 APEX 旧版造型示意，仅作配色参考，不代表当前主题实际版式。

@@ -55,77 +55,79 @@ local offline = false
 local lastPhase = ""
 local lastTick = nil
 
-local function demoStep()
-    local ok, err = pcall(function()
-        local now = mcu.ticks()
-        if phase == 0 then
-            if now - bootAt < 300 then
-                return
-            end
-            setSta("在线")
-            configShow(false)
-            dashShow(false)
-            phase = 1
-            armAt = now + 120
+local function demoStepBody()
+    local now = mcu.ticks()
+    if phase == 0 then
+        if now - bootAt < 300 then
             return
         end
-        if phase == 1 then
-            if now < armAt then
-                return
-            end
-            local info0 = DEMO.snap(0)
-            if info0 then
-                updateDash(info0)
-            end
-            dashShow(true)
-            log.info("nbdash-multitheme-demo", "演示启动, 主题=" .. tostring(uiThemeCurrent() or "")
-                .. ", 一轮 " .. DEMO.CYCLE .. "s")
-            lastTick = now
-            phase = 2
+        setSta("在线")
+        configShow(false)
+        dashShow(false)
+        phase = 1
+        armAt = now + 120
+        return
+    end
+    if phase == 1 then
+        if now < armAt then
             return
         end
-
-        if lastTick == nil then
-            lastTick = now
+        local info0 = DEMO.snap(0)
+        if info0 then
+            updateDash(info0)
         end
-        local dt = (now - lastTick) / 1000
-        if dt <= 0 or dt > 0.3 then
-            dt = 0.033
-        end
+        dashShow(true)
+        log.info("nbdash-multitheme-demo", "演示启动, 主题=" .. tostring(uiThemeCurrent() or "")
+            .. ", 一轮 " .. DEMO.CYCLE .. "s")
         lastTick = now
-        t = t + dt
-        if t >= DEMO.CYCLE then
-            t = t - DEMO.CYCLE
-        end
+        phase = 2
+        return
+    end
 
-        uiTick(dt)
+    if lastTick == nil then
+        lastTick = now
+    end
+    local dt = (now - lastTick) / 1000
+    if dt <= 0 or dt > 0.3 then
+        dt = 0.033
+    end
+    lastTick = now
+    t = t + dt
+    if t >= DEMO.CYCLE then
+        t = t - DEMO.CYCLE
+    end
 
-        frame = frame + 1
-        if frame >= 5 then
-            frame = 0
-            local ph = DEMO.phase(t)
-            if ph ~= lastPhase then
-                lastPhase = ph
-                log.info("nbdash-multitheme-demo", string.format("t=%5.1fs  %s", t, ph))
-            end
-            local info, off = DEMO.snap(t)
-            if off then
-                if not offline then
-                    offline = true
-                    setSta("断开, 自动重连")
-                    dashClear("离线, 自动重连中…")
-                    log.info("nbdash-multitheme-demo", "离线场景")
-                end
-            else
-                if offline then
-                    offline = false
-                    setSta("在线")
-                    log.info("nbdash-multitheme-demo", "恢复在线")
-                end
-                updateDash(info)
-            end
+    uiTick(dt)
+
+    frame = frame + 1
+    if frame >= 5 then
+        frame = 0
+        local ph = DEMO.phase(t)
+        if ph ~= lastPhase then
+            lastPhase = ph
+            log.info("nbdash-multitheme-demo", string.format("t=%5.1fs  %s", t, ph))
         end
-    end)
+        local info, off = DEMO.snap(t)
+        if off then
+            if not offline then
+                offline = true
+                setSta("断开, 自动重连")
+                dashClear("离线, 自动重连中…")
+                log.info("nbdash-multitheme-demo", "离线场景")
+            end
+        else
+            if offline then
+                offline = false
+                setSta("在线")
+                log.info("nbdash-multitheme-demo", "恢复在线")
+            end
+            updateDash(info)
+        end
+    end
+end
+
+local function demoStep()
+    local ok, err = pcall(demoStepBody)
     if not ok then
         log.error("nbdash-multitheme-demo", "刷新异常(已忽略)", tostring(err))
     end

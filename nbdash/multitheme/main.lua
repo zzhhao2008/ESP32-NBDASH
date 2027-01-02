@@ -8,7 +8,7 @@
 --   注: 无按键、无扫描列表 UI; 扫描/日志/清除配置都在网页上
 ------------------------------------------------------------
 PROJECT = "NBDASH_MULTITHEME"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 -- sys库是标配
 _G.sys = require("sys")
 _G.sysplus = require("sysplus")
@@ -722,12 +722,18 @@ local refreshFrame = 0
 local refreshLogTick = 0
 local refreshT0 = nil
 local refreshErrCnt = 0
+local watchTick = 0
 
-local function uiRefreshTick()
-    local ok, err = pcall(function()
-        local now = mcu.ticks()
+-- 刷新体独立成函数: pcall 直接引用函数, 不再每 30ms 新建一个闭包
+local function refreshTickOnce()
+    local now = mcu.ticks()
 
-        -- 延时动作: 扫描/连接超时看门狗 / 手机离开 AP 后恢复蓝牙
+    -- 延时动作: 扫描/连接超时看门狗 / 手机离开 AP 后恢复蓝牙
+    --   20s/18s/1.5s 级超时不需要 30ms 精度, 每 8 帧(约 240ms)检查一次,
+    --   避免每帧固定开销
+    watchTick = watchTick + 1
+    if watchTick >= 8 then
+        watchTick = 0
         scanWatchCheck(now)
         connWatchCheck(now)
         if apResumeAt and now >= apResumeAt then
@@ -736,36 +742,41 @@ local function uiRefreshTick()
                 resumeBleAfterAp()
             end
         end
+    end
 
-        local dt
-        if refreshT0 == nil then
-            dt = 0.033 -- 第一帧
-        else
-            dt = (now - refreshT0) / 1000
-            if dt <= 0 or dt > 0.3 then
-                dt = 0.033 -- 卡顿/时间跳变保护
-            end
+    local dt
+    if refreshT0 == nil then
+        dt = 0.033 -- 第一帧
+    else
+        dt = (now - refreshT0) / 1000
+        if dt <= 0 or dt > 0.3 then
+            dt = 0.033 -- 卡顿/时间跳变保护
         end
-        refreshT0 = now
-        uiTick(dt)
+    end
+    refreshT0 = now
+    uiTick(dt)
 
-        refreshFrame = refreshFrame + 1
-        if refreshFrame >= 5 then
-            refreshFrame = 0
-            if dashVisible() and nbdash.connected()
-                and nbdash.state() == nbdash.STATE_READY then
-                local info = nbdash.info()
-                if info then
-                    updateDash(info)
-                    refreshLogTick = refreshLogTick + 1
-                    if refreshLogTick >= 20 then
-                        refreshLogTick = 0
-                        log.info("nbdash", json.encode(info))
-                    end
+    refreshFrame = refreshFrame + 1
+    if refreshFrame >= 5 then
+        refreshFrame = 0
+        if dashVisible() and nbdash.connected()
+            and nbdash.state() == nbdash.STATE_READY then
+            local info = nbdash.info()
+            if info then
+                updateDash(info)
+                refreshLogTick = refreshLogTick + 1
+                -- 遥测快照日志降频(原每 3s 一次 json.encode + 串口输出, 纯开销)
+                if refreshLogTick >= 100 then
+                    refreshLogTick = 0
+                    log.info("nbdash", "telemetry", json.encode(info))
                 end
             end
         end
-    end)
+    end
+end
+
+local function uiRefreshTick()
+    local ok, err = pcall(refreshTickOnce)
     if not ok then
         refreshErrCnt = refreshErrCnt + 1
         if refreshErrCnt == 1 or refreshErrCnt % 50 == 0 then

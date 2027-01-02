@@ -808,50 +808,55 @@ local function wlanHttpTryStart()
     wlanBootAt = mcu.ticks() + 1000
 end
 
+-- 内存诊断(只在启动阶段调用一次; 独立函数避免 pcall 闭包)
+local function wlanLogMem()
+    local m, l = rtos.meminfo(), rtos.meminfo("lua")
+    log.info("wlan", "mem sys", m and (m.used .. "/" .. m.total) or "?",
+        "lua", l and (l.used .. "/" .. l.total) or "?")
+end
+
+local function wlanBootStepBody()
+    local now = mcu.ticks()
+    if wlanBootStage == 0 then
+        wlanBootStage = 1
+        wlan.init()
+        local mac = wlan.getMac() or ""
+        STATUS.MAC = mac
+        AP_SSID = "DASH_" .. string.sub(mac, -4)
+        wlan.hostname(AP_SSID)
+        log.info("wlan", "MAC", mac, "AP", AP_SSID)
+
+        wlan.setMode(wlan.AP)
+        local okap = wlan.createAP(AP_SSID, AP_PASS, "192.168.4.1", "255.255.255.0", 8)
+        log.info("wlan", "createAP", okap, AP_SSID)
+        wlanBootAt = now + 500
+        return
+    end
+
+    if now < wlanBootAt then
+        return
+    end
+
+    if wlanBootStage == 1 then
+        -- AP 信息就绪: 回填屏幕引导页的 SSID / 密钥 / 二维码
+        pcall(refreshCfg)
+
+        -- 两行诊断: AP 网卡地址 + 剩余内存(端口起不来常见就这两条原因)
+        if socket and socket.localIP then
+            log.info("wlan", "AP IP", socket.localIP(socket.LWIP_AP))
+        end
+        if rtos and rtos.meminfo then
+            pcall(wlanLogMem)
+        end
+        wlanBootStage = 3
+        wlanHttpTryStart()
+    elseif wlanBootStage == 2 then
+        wlanHttpTryStart()
+    end
+end
+
 local function wlanBootStep()
-    local ok, err = pcall(function()
-        local now = mcu.ticks()
-        if wlanBootStage == 0 then
-            wlanBootStage = 1
-            wlan.init()
-            local mac = wlan.getMac() or ""
-            STATUS.MAC = mac
-            AP_SSID = "DASH_" .. string.sub(mac, -4)
-            wlan.hostname(AP_SSID)
-            log.info("wlan", "MAC", mac, "AP", AP_SSID)
-
-            wlan.setMode(wlan.AP)
-            local okap = wlan.createAP(AP_SSID, AP_PASS, "192.168.4.1", "255.255.255.0", 8)
-            log.info("wlan", "createAP", okap, AP_SSID)
-            wlanBootAt = now + 500
-            return
-        end
-
-        if now < wlanBootAt then
-            return
-        end
-
-        if wlanBootStage == 1 then
-            -- AP 信息就绪: 回填屏幕引导页的 SSID / 密钥 / 二维码
-            pcall(refreshCfg)
-
-            -- 两行诊断: AP 网卡地址 + 剩余内存(端口起不来常见就这两条原因)
-            if socket and socket.localIP then
-                log.info("wlan", "AP IP", socket.localIP(socket.LWIP_AP))
-            end
-            if rtos and rtos.meminfo then
-                pcall(function()
-                    local m, l = rtos.meminfo(), rtos.meminfo("lua")
-                    log.info("wlan", "mem sys", m and (m.used .. "/" .. m.total) or "?",
-                        "lua", l and (l.used .. "/" .. l.total) or "?")
-                end)
-            end
-            wlanBootStage = 3
-            wlanHttpTryStart()
-        elseif wlanBootStage == 2 then
-            wlanHttpTryStart()
-        end
-    end)
+    local ok, err = pcall(wlanBootStepBody)
     if not ok then
         -- 单帧异常不能拖死整个刷新循环；下一帧继续推进
         log.error("wlan", "启动流程异常", tostring(err))

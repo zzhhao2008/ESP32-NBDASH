@@ -105,17 +105,6 @@ local S = {
     preview = nil,            -- { id, name, inst, t, frame, duration, phase, offline }
 }
 
-local function copyInfo(info)
-    if type(info) ~= "table" then
-        return nil
-    end
-    local t = {}
-    for k, v in pairs(info) do
-        t[k] = v
-    end
-    return t
-end
-
 local function savedThemeId()
     -- previews/main.lua 可用 UI_THEME_FORCE 指定离线演示主题
     local force = rawget(_G, "UI_THEME_FORCE")
@@ -192,6 +181,10 @@ local function stopPreview(reason)
     -- 预览期间底层主题暂停了刷新；移除预览覆盖层后把缓存的页面/状态/遥测补回，
     -- 否则底层会停在进入预览前的那一帧（看起来也像"卡住"）。
     if S.inst then
+        -- 预览期间常驻实例根容器被隐藏, 恢复显示后再回放状态
+        if S.inst.root and lvgl and lvgl.obj_set_hidden then
+            pcall(lvgl.obj_set_hidden, S.inst.root, false)
+        end
         local ok, err = pcall(restoreState, S.inst)
         if not ok then
             log.warn("nbdash", "预览结束后恢复主题状态失败", tostring(err))
@@ -319,11 +312,9 @@ function dashShow(on)
 end
 
 function dashVisible()
-    if S.inst and S.inst.dashVisible then
-        local ok, v = pcall(S.inst.dashVisible)
-        if ok then
-            return v and true or false
-        end
+    local inst = S.inst
+    if inst and inst.dashVisible then
+        return inst.dashVisible() and true or false
     end
     return false
 end
@@ -332,15 +323,13 @@ function updateDash(info)
     if type(info) ~= "table" then
         return
     end
-    local cp = copyInfo(info)
-    S.dashInfo = cp
+    -- 直接保存快照引用(主循环每次 nbdash.info() 都是新表), 避免每 150ms 拷贝分配
+    S.dashInfo = info
     S.cleared = false
     -- 预览覆盖层显示期间，底层主题不再刷新(否则两套主题同时绘制，耗时翻倍)
-    if S.inst and not S.preview and S.inst.updateDash then
-        local ok, err = pcall(S.inst.updateDash, cp)
-        if not ok then
-            log.warn("nbdash", "主题 updateDash 出错", tostring(err))
-        end
+    local inst = S.inst
+    if inst and not S.preview and inst.updateDash then
+        inst.updateDash(info)
     end
 end
 
@@ -368,11 +357,11 @@ function uiTick(dt)
         end
         return
     end
-    if S.inst and S.inst.uiTick then
-        local ok, err = pcall(S.inst.uiTick, dt)
-        if not ok then
-            log.error("nbdash", "主题 uiTick 出错", tostring(S.id), tostring(err))
-        end
+    -- 热路径直接调用: main 刷新循环已用 pcall(refreshTickOnce) 做错误边界,
+    -- 这里不再每帧套一层 pcall
+    local inst = S.inst
+    if inst and inst.uiTick then
+        inst.uiTick(dt)
     end
 end
 
@@ -593,6 +582,10 @@ function uiThemePreview(id, sec)
         log.error("nbdash", "预览主题初始化失败", tostring(id), tostring(initErr))
         if inst.destroy then pcall(inst.destroy) end
         return false, "预览初始化失败: " .. tostring(initErr)
+    end
+    -- 预览期间隐藏底层常驻实例根容器: 避免两套完整控件树同时绘制
+    if S.inst and S.inst.root and lvgl and lvgl.obj_set_hidden then
+        pcall(lvgl.obj_set_hidden, S.inst.root, true)
     end
     local ph0 = DEMO.phase(0)
     S.preview = {
